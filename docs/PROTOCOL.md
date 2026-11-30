@@ -81,7 +81,7 @@ USB stays plaintext: adb is a local cable with its own RSA authentication. Every
 ### Discovery
 - The desktop listens on TCP `47810` on all interfaces (`--wifi-port`) and advertises mDNS service `_pocketperiph._tcp.local.` with TXT records `v=1`, `id=<desktop id>`, `name=<desktop name>`. Desktop id = first 16 hex digits of SHA-256 of its static public key.
 - The phone browses with NsdManager. It connects automatically only to desktops it has paired with (matched by `id`); others are listed in the app for pairing.
-- When both USB and Wi-Fi are available the phone uses USB (`127.0.0.1:47800` through `adb reverse`). While on Wi-Fi it probes USB every 2 s and moves to USB when it appears.
+- When both USB and Wi-Fi are available the phone uses USB (`127.0.0.1:47800` through `adb reverse`). While on Wi-Fi it probes USB every 2 s (a TCP connect that is accepted); when USB appears the phone itself ends the Wi-Fi session with BYE and then opens the USB session. The desktop never lets a USB connection pre-empt an authenticated Wi-Fi session (USB carries no proof of identity); while a Wi-Fi session is active a USB HELLO gets Busy.
 
 ### Framing
 After the preface, every message on the socket is `u16 length` (big-endian) followed by that many bytes. During the handshake the bytes are SPAKE2 or Noise handshake messages; afterwards each is one Noise transport message whose plaintext is one or more complete PocketPeriph frames (the USB format above). Max Noise message 65535 bytes.
@@ -99,6 +99,14 @@ The phone (initiator) sends 4 bytes `PPW1` and one byte: `1` pair, `2` reconnect
 
 ### Reconnect (`2`)
 `Noise_IK_25519_ChaChaPoly_BLAKE2s`, prologue `pocketperiph-v1`, phone is initiator and knows the desktop's static key. The desktop accepts only if the phone's static key (revealed in message 1) is in its paired list; otherwise it closes without replying. Then HELLO as on USB.
+
+IK message 1 can be replayed by anyone who captured it, so the desktop treats a Wi-Fi session as unconfirmed until the phone's first transport message decrypts and is a valid HELLO (within 2 s). Unconfirmed sessions never occupy the one-phone slot and never cause Busy for anyone.
+
+### Pairing while a session is active
+A pairing connection always completes: the desktop commits the pairing and replies HELLO_ACK Ok, then, if another phone session is active, sends BYE (reason 0) and closes. The phone stores the pairing and keeps its other session.
+
+### Limits
+The desktop allows at most 2 unfinished handshakes per source IP and 16 in total (oldest dropped first), 1 s for the preface and 5 s for the whole handshake. Phone names are shown and logged with control characters removed.
 
 ### Keys
 Static keys are Curve25519, generated on first run. Desktop: `identity.key` and `paired.json` in the platform config dir (`$XDG_CONFIG_HOME/pocketperiph`, `~/Library/Application Support/PocketPeriph`, `%APPDATA%\PocketPeriph`), private key file mode 0600 where supported. Phone: private key wrapped with an Android Keystore AES-GCM key in app-private storage. Unpairing deletes the entry on that side; the other side's later reconnect fails and the app offers to pair again.
