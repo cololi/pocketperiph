@@ -70,6 +70,9 @@ fn control_fields(message: &ControlMessage) -> Value {
             };
             json!({"type":"stream_config", "channel":channel.to_u8(), "codec":codec, "sample_rate":sample_rate,"channels":channels,"frame_us":frame_us})
         }
+        StreamControl { channel, enable } => {
+            json!({"type":"stream_control", "channel":channel.to_u8(), "enable":enable})
+        }
         Unknown { msg_type } => json!({"type":"unknown", "msg_type":msg_type}),
     }
 }

@@ -262,6 +262,10 @@ pub enum ControlMessage {
         channels: u8,
         frame_us: u16,
     },
+    StreamControl {
+        channel: Channel,
+        enable: bool,
+    },
     /// A type byte this version does not know. Receivers ignore it.
     Unknown {
         msg_type: u8,
@@ -320,6 +324,9 @@ impl ControlMessage {
                 bytes.push(*channels);
                 bytes.extend(frame_us.to_be_bytes());
             }
+            Self::StreamControl { channel, enable } => {
+                bytes.extend([7, channel.to_u8(), u8::from(*enable)]);
+            }
             Self::Unknown { msg_type } => bytes.push(*msg_type),
         }
         Ok(bytes)
@@ -355,6 +362,10 @@ impl ControlMessage {
                 sample_rate: u32::from_be_bytes(take(&mut input)?),
                 channels: byte(&mut input)?,
                 frame_us: u16::from_be_bytes(take(&mut input)?),
+            },
+            7 => Self::StreamControl {
+                channel: Channel::from_u8(byte(&mut input)?),
+                enable: byte(&mut input)? != 0,
             },
             msg_type => Self::Unknown { msg_type },
         })

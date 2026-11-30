@@ -74,6 +74,14 @@ fn control_round_trips_truncations_and_extensions() {
             channels: 3,
             frame_us: 10000,
         },
+        StreamControl {
+            channel: Channel::MicUp,
+            enable: true,
+        },
+        StreamControl {
+            channel: Channel::Unknown(9),
+            enable: false,
+        },
         Unknown { msg_type: 254 },
     ] {
         let mut bytes = message.encode().unwrap();

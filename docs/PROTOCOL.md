@@ -38,6 +38,7 @@ Strings are a 1-byte length followed by that many bytes of UTF-8, at most 64 byt
 | `0x04` | PONG | `nonce: u64`, `echo_timestamp_us: u64` (the PING frame's `timestamp_us`) |
 | `0x05` | BYE | `reason: u8` |
 | `0x06` | STREAM_CONFIG | `channel: u8`, `codec: u8`, `sample_rate: u32`, `channels: u8`, `frame_us: u16` |
+| `0x07` | STREAM_CONTROL | `channel: u8`, `enable: u8` (0 off, any other value on; encoders write 1) |
 
 Values:
 
@@ -52,12 +53,14 @@ Values:
 2. Desktop replies HELLO_ACK. If `status != 0`, the desktop closes after sending it.
 3. Either side sends PING about once a second; the peer answers PONG with the same nonce and the PING's timestamp. RTT = receiver clock now − `echo_timestamp_us`, measured by the side that sent PING.
 4. If no frame of any kind arrives for 5 s, the connection is dead: close it and reconnect (phone retries every 1 s).
-5. Before an audio channel carries data, its sender sends STREAM_CONFIG for that channel (M1+).
+5. Audio channels start off. The receiver of a channel's audio turns it on or off with STREAM_CONTROL: the desktop sends `STREAM_CONTROL(channel=1, enable=1)` to ask for the phone mic. On enable, the sender starts capture, sends STREAM_CONFIG for that channel, then audio frames. On disable it stops capture and sends nothing more on that channel. A new connection starts with every channel off. Repeated enables while on are ignored (no second STREAM_CONFIG).
 6. To close, send BYE, then close the socket.
 
 ## Channels 1 and 2: audio (M1+)
 
-Each payload is exactly one encoded audio frame as announced by STREAM_CONFIG: v1 uses Opus, 48 kHz, mono, 10 ms (`frame_us = 10000`). `seq` gaps mean loss; receivers run packet-loss concealment. `timestamp_us` is the capture time of the frame's first sample.
+Each payload is exactly one encoded audio frame as announced by STREAM_CONFIG: v1 uses Opus, 48 kHz, mono, 10 ms (`frame_us = 10000`), application VOIP. `seq` gaps mean loss; receivers run packet-loss concealment. `timestamp_us` is the capture time of the frame's first sample, on the sender's clock. `seq` restarts at 0 after each STREAM_CONFIG.
+
+Receivers keep a jitter buffer. v1 target: 40 ms, adapting later (M5).
 
 ## Conformance
 

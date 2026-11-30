@@ -4,6 +4,11 @@ edition.workspace = true
 license.workspace = true
 version.workspace = true
 
+[features]
+default = ["pipewire"]
+# PipeWire virtual microphone on Linux. Needs libpipewire-0.3-dev and libclang to build.
+pipewire = []
+
 [dependencies]
 clap = { version = "4", default-features = false, features = ["derive", "std", "help", "usage", "error-context"] }
 ctrlc = "3"

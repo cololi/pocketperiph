@@ -1,4 +1,5 @@
 mod adb;
+pub mod audio;
 
 use pocketperiph_proto::{
     ByeReason, Channel, ControlMessage, Frame, FrameDecoder, HelloStatus, Role, MAX_NAME_LEN,
