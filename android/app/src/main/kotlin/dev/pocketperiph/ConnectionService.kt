@@ -5,6 +5,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.content.Intent
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.Process
@@ -34,7 +35,21 @@ class ConnectionService : Service() {
     private val mic = MicStreamer(::AndroidPcmSource, ::OpusEncoder,
         { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }, { Log.i("PocketPeriph", it) }, ::ensureCaptureAllowed)
     private val wifi by lazy { dev.pocketperiph.wifi.WifiRuntime.get(this) }
-    private val link by lazy { Connection("127.0.0.1", 47800, Build.MODEL, mic, wifi = wifi) { Log.i("PocketPeriph", it) } }
+    private fun platformWifiLock(mode: Int, tag: String): WifiAudioLock.Lock {
+        val lock by lazy {
+            applicationContext.getSystemService(WifiManager::class.java).createWifiLock(mode, tag).apply {
+                setReferenceCounted(false)
+            }
+        }
+        return WifiAudioLock.Lock({ lock.isHeld }, { lock.acquire() }, { lock.release() })
+    }
+    @Suppress("DEPRECATION")
+    private val audioLock = WifiAudioLock(
+        platformWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "PocketPeriph:audio"),
+        platformWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "PocketPeriph:audio-high-perf")
+    ) { Log.i("PocketPeriph", it) }
+    private val link by lazy { Connection("127.0.0.1", 47800, Build.MODEL, mic, wifi = wifi,
+        wifiActive = { active -> audioLock.setActive(active) }) { Log.i("PocketPeriph", it) } }
 
     override fun onCreate() {
         super.onCreate()

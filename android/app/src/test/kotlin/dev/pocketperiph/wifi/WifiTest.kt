@@ -5,6 +5,7 @@ import dev.pocketperiph.proto.*
 import java.io.*
 import java.net.*
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicBoolean
 import org.testng.Assert.*
 import org.testng.annotations.Test
 
@@ -98,6 +99,37 @@ class WifiTest {
         }
     }
 
+    @Test(timeOut = 10000) fun stopDuringWifiSessionReleasesWifiLock() {
+        val loopback = InetAddress.getByName("127.0.0.1")
+        val closedUsbPort = ServerSocket(0, 1, loopback).use { it.localPort }
+        ServerSocket(0, 4, loopback).use { wifi ->
+            wifi.soTimeout = 5000
+            val desk = Desktop("test", "desk", InetSocketAddress(loopback, wifi.localPort))
+            val links = object : WifiLinks {
+                override val networkToken = "network"
+                override fun candidate() = desk
+                override fun available(desktop: Desktop) = desktop == desk
+                override fun open(desktop: Desktop) = Transport(dial(desktop.address), FakeRecords(), desktop)
+            }
+            val wifiActive = AtomicBoolean()
+            val connection = Connection("127.0.0.1", closedUsbPort, "phone", wifi = links, wifiActive = wifiActive::set)
+            connection.start()
+            try {
+                Transport(wifi.accept().apply { soTimeout = 3500 }, FakeRecords()).use { wireless ->
+                    val decoder = FrameDecoder(); var hello: ControlMessage? = null
+                    while (hello == null) decoder.feed(wireless.read(ByteArray(1))) { hello = ControlMessage.decode(it.payload) }
+                    assertTrue(hello is ControlMessage.Hello)
+                    wireless.send(Frame(Channel.Control, 0u, 0u,
+                        ControlMessage.HelloAck(HelloStatus.Ok, 1u, Role.Desktop, "desk").encode()))
+                    val deadline = System.nanoTime() + 3_000_000_000L
+                    while (!wifiActive.get()) { assertTrue(System.nanoTime() < deadline, "lock never taken"); Thread.sleep(10) }
+                    connection.stop()
+                    assertFalse(wifiActive.get(), "Wi-Fi lock still held after stop()")
+                }
+            } finally { connection.stop() }
+        }
+    }
+
     @Test(timeOut = 18000) fun usbProbeClosesBeforeHandoffAndFailedUsbRestoresWifi() {
         fun ack(status: HelloStatus) = Frame(Channel.Control, 0u, 0u,
             ControlMessage.HelloAck(status, 1u, Role.Desktop, "desk").encode())
@@ -122,7 +154,8 @@ class WifiTest {
                 override fun available(desktop: Desktop) = desktop == desk
                 override fun open(desktop: Desktop) = Transport(dial(desktop.address), FakeRecords(), desktop)
             }
-            val connection = Connection("127.0.0.1", usb.localPort, "phone", wifi = links)
+            val wifiActive = AtomicBoolean()
+            val connection = Connection("127.0.0.1", usb.localPort, "phone", wifi = links, wifiActive = wifiActive::set)
             val hello = ControlMessage.Hello(1u, Role.Phone, "phone")
             fun rejectUsb() = Transport(usb.accept().apply { soTimeout = 2000 }).use { probe ->
                 awaitMessage(probe, hello); probe.send(ack(HelloStatus.Busy))
@@ -132,12 +165,14 @@ class WifiTest {
                 rejectUsb()
                 fun handoff() = Transport(wifi.accept().apply { soTimeout = 3500 }, FakeRecords()).use { wireless ->
                     awaitMessage(wireless, hello); wireless.send(ack(HelloStatus.Ok)); awaitMessage(wireless, speakerOn)
+                    assertTrue(wifiActive.get())
                     usb.accept().use { probe -> probe.soTimeout = 2000; assertEquals(probe.getInputStream().read(), -1) }
                     awaitMessage(wireless, ControlMessage.Bye(ByeReason.Unspecified))
                 }
                 handoff(); rejectUsb()
                 handoff(); Transport(usb.accept().apply { soTimeout = 2000 }).use { cable ->
                     awaitMessage(cable, hello); cable.send(ack(HelloStatus.Ok)); awaitMessage(cable, speakerOn)
+                    assertFalse(wifiActive.get())
                 }
                 handoff(); Transport(usb.accept().apply { soTimeout = 3000 }).use { cable ->
                     awaitMessage(cable, hello); cable.send(ack(HelloStatus.Ok)); awaitMessage(cable, speakerOn)
