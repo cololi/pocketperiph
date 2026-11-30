@@ -1,0 +1,9 @@
+/target/
+**/build/
+.gradle/
+local.properties
+*.iml
+.idea/
+.DS_Store
+/wt/
+.codex-logs/

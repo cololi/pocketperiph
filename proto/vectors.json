@@ -1,0 +1,72 @@
+{
+  "valid": [
+    {
+      "name": "hello_from_phone",
+      "hex": "010000090000000000000000000003e8",
+      "hex_rest": "010001010474657374",
+      "frame": { "channel": 0, "seq": 0, "timestamp_us": 1000 },
+      "control": { "type": "hello", "proto_version": 1, "role": 1, "name": "test" }
+    },
+    {
+      "name": "hello_ack_ok",
+      "hex": "010000090000000000000000000003e9",
+      "hex_rest": "0200000102036d6163",
+      "frame": { "channel": 0, "seq": 0, "timestamp_us": 1001 },
+      "control": { "type": "hello_ack", "status": 0, "proto_version": 1, "role": 2, "name": "mac" }
+    },
+    {
+      "name": "ping",
+      "hex": "010000090000000100000000000007d0",
+      "hex_rest": "030102030405060708",
+      "frame": { "channel": 0, "seq": 1, "timestamp_us": 2000 },
+      "control": { "type": "ping", "nonce": "0102030405060708" }
+    },
+    {
+      "name": "pong",
+      "hex": "010000110000000100000000000009c4",
+      "hex_rest": "04010203040506070800000000000007d0",
+      "frame": { "channel": 0, "seq": 1, "timestamp_us": 2500 },
+      "control": { "type": "pong", "nonce": "0102030405060708", "echo_timestamp_us": 2000 }
+    },
+    {
+      "name": "bye_shutdown",
+      "hex": "01000002000000020000000000000bb8",
+      "hex_rest": "0501",
+      "frame": { "channel": 0, "seq": 2, "timestamp_us": 3000 },
+      "control": { "type": "bye", "reason": 1 }
+    },
+    {
+      "name": "stream_config_mic_opus",
+      "hex": "0100000a000000030000000000000fa0",
+      "hex_rest": "0601010000bb80012710",
+      "frame": { "channel": 0, "seq": 3, "timestamp_us": 4000 },
+      "control": { "type": "stream_config", "channel": 1, "codec": 1, "sample_rate": 48000, "channels": 1, "frame_us": 10000 }
+    },
+    {
+      "name": "mic_audio_frame",
+      "hex": "01010004000000070000000000002710",
+      "hex_rest": "deadbeef",
+      "frame": { "channel": 1, "seq": 7, "timestamp_us": 10000 },
+      "payload_hex": "deadbeef"
+    },
+    {
+      "name": "unknown_control_type_is_ignored",
+      "hex": "01000003000000040000000000001388",
+      "hex_rest": "7f0102",
+      "frame": { "channel": 0, "seq": 4, "timestamp_us": 5000 },
+      "control": { "type": "unknown", "msg_type": 127 }
+    }
+  ],
+  "invalid": [
+    { "name": "bad_version", "hex": "02000000000000000000000000000000", "error": "UnsupportedVersion" },
+    { "name": "payload_too_large", "hex": "01001001000000000000000000000000", "error": "FrameTooLarge" },
+    { "name": "ping_too_short", "hex": "010000030000000000000000000000000301 02", "error": "Malformed" },
+    { "name": "hello_bad_utf8", "hex": "010000070000000000000000000000000100010102c328", "error": "Malformed" }
+  ],
+  "notes": [
+    "A frame's bytes are hex followed by hex_rest (split only for readability). Spaces inside hex strings must be ignored.",
+    "nonce is given as 16 hex digits because it may exceed 2^53.",
+    "invalid vectors: bad_version and payload_too_large fail on the header alone; ping_too_short and hello_bad_utf8 decode as frames but fail control-message decoding.",
+    "unknown_control_type_is_ignored: re-encoding an Unknown control message is not required; skip the byte-exact round trip for it."
+  ]
+}

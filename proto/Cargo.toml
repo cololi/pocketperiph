@@ -1,0 +1,8 @@
+[package]
+name = "pocketperiph-proto"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dev-dependencies]
+serde_json = "1"
