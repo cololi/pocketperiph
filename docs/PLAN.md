@@ -28,10 +28,10 @@ Turn an idle Android phone into a microphone and speaker for Windows, macOS and 
 
 | Task | Branch | Depends on | Status |
 | --- | --- | --- | --- |
-| 001 proto-rust | `task/001-proto-rust` | — | todo |
-| 002 android-skeleton | `task/002-android-skeleton` | — | todo |
-| 003 desktop-daemon | `task/003-desktop-daemon` | 001 merged | todo |
-| CI workflow | lead | — | todo |
+| 001 proto-rust | `task/001-proto-rust` | — | merged |
+| 002 android-skeleton | `task/002-android-skeleton` | — | in progress |
+| 003 desktop-daemon | `task/003-desktop-daemon` | 001 merged | in progress |
+| CI workflow | lead | — | written, not yet run on GitHub |
 | USB smoke test on a real phone | lead | 002, 003 | todo |
 
 ## Decisions log
@@ -45,3 +45,5 @@ Turn an idle Android phone into a microphone and speaker for Windows, macOS and 
 ## Log
 
 (newest first)
+
+- 2026-11-29: 001 merged. Reviewed full diff; all 12 vectors pass. Lead change: made enum `from_u8`/`to_u8` public (API addition) so callers need not re-map bytes.
