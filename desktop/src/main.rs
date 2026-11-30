@@ -1,1 +1,3 @@
-fn main() { println!("pocketperiphd: not implemented yet"); }
+fn main() {
+    println!("pocketperiphd: not implemented yet");
+}
