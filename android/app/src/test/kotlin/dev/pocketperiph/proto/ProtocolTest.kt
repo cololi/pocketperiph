@@ -20,6 +20,7 @@ class ProtocolTest {
         "bye" -> ControlMessage.Bye(ByeReason.from(byte("reason")))
         "stream_config" -> ControlMessage.StreamConfig(Channel.from(byte("channel")), Codec.from(byte("codec")), text("sample_rate").toUInt(), byte("channels"), short("frame_us"))
         "unknown" -> ControlMessage.Unknown(byte("msg_type"))
+        "stream_control" -> ControlMessage.StreamControl(Channel.from(byte("channel")), get("enable").asBoolean)
         else -> error("unhandled vector: $this")
     }
 
@@ -73,6 +74,10 @@ class ProtocolTest {
     }
 
     @Test fun controlBoundaries() {
+        val enabled = ControlMessage.decode(byteArrayOf(7, 1, -1))
+        assertEquals(enabled, ControlMessage.StreamControl(Channel.MicUp, true))
+        assertEquals(enabled.encode(), byteArrayOf(7, 1, 1))
+        assertEquals(ControlMessage.decode(byteArrayOf(7, 1, 0)), ControlMessage.StreamControl(Channel.MicUp, false))
         val name = "é".repeat(32)
         val hello = ControlMessage.HelloAck(HelloStatus.Unknown(250u), 65535u, Role.Unknown(245u), name)
         assertEquals(ControlMessage.decode(hello.encode() + byteArrayOf(-1)), hello)

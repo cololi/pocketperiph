@@ -1,9 +1,12 @@
 package dev.pocketperiph.link
 
 import dev.pocketperiph.proto.*
+import dev.pocketperiph.audio.*
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -68,6 +71,73 @@ class ConnectionTest {
                     connection.await { it == LinkState.Disconnected("idle timeout") }
                 }
             } finally { connection.stop() }
+        }
+    }
+
+    @Test(timeOut = 8000) fun desktopEnablesMicThenDisconnects() {
+        val input = GatedSource()
+        val codec = FakeEncoder()
+        val mic = MicStreamer({ input }, { codec })
+        listen().use { server ->
+            val connection = Connection("127.0.0.1", server.localPort, "phone", mic)
+            connection.start()
+            try {
+                server.accept().use { socket ->
+                    socket.handshake("desktop")
+                    socket.send(1u, 100u, ControlMessage.StreamControl(Channel.MicUp, true))
+                    assertEquals(socket.awaitHeartbeat<ControlMessage.StreamConfig>(),
+                        ControlMessage.StreamConfig(Channel.MicUp, Codec.Opus, 48000u, 1u, 10000u))
+                    repeat(3) { index ->
+                        input.timestamps.add(10000L * (index + 1))
+                        val frame = socket.readFrame()
+                        assertEquals(frame.channel, Channel.MicUp)
+                        assertEquals(frame.seq, index.toUInt())
+                        assertEquals(frame.timestampUs, 10000uL * (index + 1).toULong())
+                        assertEquals(frame.payload, byteArrayOf(64))
+                    }
+                }
+                connection.await { it is LinkState.Disconnected && it.reason != "stopped" }
+                assertTrue(input.closed && codec.closed)
+            } finally { connection.stop() }
+        }
+    }
+
+    @Test(timeOut = 8000) fun micFailureLeavesControlLinkUsable() {
+        val failure = CountDownLatch(1)
+        val mic = MicStreamer({ error("AudioRecord init") }, ::FakeEncoder,
+            log = { if (it == "mic error=AudioRecord init") failure.countDown() })
+        listen().use { server ->
+            val connection = Connection("127.0.0.1", server.localPort, "phone", mic)
+            connection.start()
+            try {
+                server.accept().use { socket ->
+                    socket.handshake("desktop")
+                    socket.send(1u, 100u, ControlMessage.StreamControl(Channel.MicUp, true))
+                    assertTrue(failure.await(2, TimeUnit.SECONDS))
+                    socket.send(2u, 200u, ControlMessage.Ping(33u))
+                    assertEquals(socket.awaitHeartbeat<ControlMessage.Pong>(), ControlMessage.Pong(33u, 200u))
+                }
+            } finally { connection.stop() }
+        }
+    }
+
+    @Test(timeOut = 7000) fun desktopGetsPongAfterDisablingStuckReader() {
+        val input = StuckSource()
+        listen().use { server ->
+            val mic = MicStreamer({ input }, ::FakeEncoder)
+            val connection = Connection("127.0.0.1", server.localPort, "phone", mic)
+            connection.start()
+            try {
+                server.accept().use { socket ->
+                    socket.handshake("desktop")
+                    socket.send(1u, 100u, ControlMessage.StreamControl(Channel.MicUp, true))
+                    socket.awaitHeartbeat<ControlMessage.StreamConfig>()
+                    assertTrue(input.reading.await(2, TimeUnit.SECONDS))
+                    socket.send(2u, 200u, ControlMessage.StreamControl(Channel.MicUp, false))
+                    socket.send(3u, 300u, ControlMessage.Ping(44u))
+                    assertEquals(socket.awaitHeartbeat<ControlMessage.Pong>(), ControlMessage.Pong(44u, 300u))
+                }
+            } finally { input.unblock.countDown(); connection.stop() }
         }
     }
 

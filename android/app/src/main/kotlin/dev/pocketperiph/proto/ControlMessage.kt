@@ -42,6 +42,7 @@ sealed class ControlMessage(private val type: UByte) {
     data class Pong(val nonce: ULong, val echoTimestampUs: ULong) : ControlMessage(4u)
     data class Bye(val reason: ByeReason) : ControlMessage(5u)
     data class StreamConfig(val channel: Channel, val codec: Codec, val sampleRate: UInt, val channels: UByte, val frameUs: UShort) : ControlMessage(6u)
+    data class StreamControl(val channel: Channel, val enable: Boolean) : ControlMessage(7u)
     data class Unknown(val msgType: UByte) : ControlMessage(msgType)
 
     fun encode(): ByteArray {
@@ -60,6 +61,7 @@ sealed class ControlMessage(private val type: UByte) {
             is StreamConfig -> output.put(channel.code.toByte()).put(codec.code.toByte()).putInt(sampleRate.toInt())
                 .put(channels.toByte()).putShort(frameUs.toShort())
             is Unknown -> Unit
+            is StreamControl -> output.put(channel.code.toByte()).put(if (enable) 1 else 0)
         }
         return output.array().copyOf(output.position())
     }
@@ -81,6 +83,7 @@ sealed class ControlMessage(private val type: UByte) {
                     4 -> Pong(input.long.toULong(), input.long.toULong())
                     5 -> Bye(ByeReason.from(byte()))
                     6 -> StreamConfig(Channel.from(byte()), Codec.from(byte()), input.int.toUInt(), byte(), input.short.toUShort())
+                    7 -> StreamControl(Channel.from(byte()), byte() != 0.toUByte())
                     else -> Unknown(type.toUByte())
                 }
             } catch (_: BufferUnderflowException) { throw ProtocolException(ProtocolException.Kind.Malformed) }

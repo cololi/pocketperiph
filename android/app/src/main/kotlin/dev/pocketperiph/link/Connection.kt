@@ -1,6 +1,7 @@
 package dev.pocketperiph.link
 
 import dev.pocketperiph.proto.*
+import dev.pocketperiph.audio.MicStreamer
 import java.io.EOFException
 import java.io.IOException
 import java.net.InetSocketAddress
@@ -16,6 +17,7 @@ sealed class LinkState(val text: String) {
 }
 
 class Connection(private val host: String, private val port: Int, deviceName: String,
+                 private val mic: MicStreamer? = null,
                  private val log: (String) -> Unit = {}) {
     private val name = deviceName.codePoints().toArray().let { points ->
         buildString {
@@ -44,8 +46,7 @@ class Connection(private val host: String, private val port: Int, deviceName: St
         activeSocket?.let { socket ->
             if (!socket.isConnected) socket.close()
             else runCatching { socket.shutdownInput() }
-        }
-        worker.interrupt()
+        } ?: worker.interrupt()
     }
 
     private fun publish(next: LinkState) {
@@ -76,23 +77,23 @@ class Connection(private val host: String, private val port: Int, deviceName: St
         } finally { publish(LinkState.Disconnected("stopped")) }
     }
 
-    private fun session(socket: Socket) {
+    private fun session(socket: Socket) = SessionWriter(socket).use { output ->
         socket.tcpNoDelay = true
         socket.soTimeout = 150
-        val output = socket.getOutputStream()
         val input = socket.getInputStream()
         val decoder = FrameDecoder()
         val bytes = ByteArray(8192)
         var seq = 0u
         fun now() = System.nanoTime() / 1000
-        fun send(message: ControlMessage) {
-            output.write(Frame(Channel.Control, seq++, now().toULong(), message.encode()).encode())
+        fun send(message: ControlMessage) = synchronized(output) {
+            output.send(Frame(Channel.Control, seq++, now().toULong(), message.encode()))
         }
         send(ControlMessage.Hello(1u, Role.Phone, name))
         var connected = false
         val started = now()
         var lastFrame = started
         var lastPing = started
+        var closeReason: ByeReason? = null
         try {
             while (!stopped) {
                 val current = now()
@@ -119,15 +120,22 @@ class Connection(private val host: String, private val port: Int, deviceName: St
                             log("ping nonce=${msg.nonce}")
                         }
                         is ControlMessage.Bye -> throw EOFException("peer BYE: ${msg.reason}")
+                        is ControlMessage.StreamControl -> if (connected && msg.channel == Channel.MicUp) {
+                            if (msg.enable) mic?.enable(::send, output::send)
+                            else { mic?.stop("disabled"); output.discardAudio() }
+                        }
                         else -> Unit
                     }
                 }
             }
         } catch (error: ProtocolException) {
-            runCatching { send(ControlMessage.Bye(ByeReason.ProtocolError)) }
+            closeReason = ByeReason.ProtocolError
             throw error
         } finally {
-            if (stopped) runCatching { send(ControlMessage.Bye(ByeReason.UserStopped)) }
+            mic?.stop("disconnect")
+            output.discardAudio()
+            if (stopped && closeReason == null) closeReason = ByeReason.UserStopped
+            closeReason?.let { runCatching { send(ControlMessage.Bye(it)) } }
         }
     }
 }
