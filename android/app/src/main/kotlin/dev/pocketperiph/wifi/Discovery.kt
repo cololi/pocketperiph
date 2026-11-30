@@ -7,9 +7,31 @@ import android.net.wifi.WifiManager
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+
+/**
+ * Picks the address to dial from everything a desktop advertised: an IPv4 address on one of the
+ * phone's own Wi-Fi subnets first, then any other IPv4 address, then whatever is left. Desktops
+ * with VM or container bridges can advertise addresses the phone cannot reach.
+ */
+internal fun chooseAddress(candidates: List<InetAddress>, local: List<Pair<InetAddress, Int>>): InetAddress? {
+    fun sameSubnet(address: InetAddress) = local.any { (mine, prefix) ->
+        val a = address.address; val b = mine.address
+        a.size == b.size && (0 until prefix).all { bit ->
+            val mask = 0x80 ushr (bit % 8)
+            (a[bit / 8].toInt() and mask) == (b[bit / 8].toInt() and mask)
+        }
+    }
+    val usable = candidates.filterNot { it.isLoopbackAddress || it.isLinkLocalAddress || it.isAnyLocalAddress }
+    return usable.firstOrNull { it is Inet4Address && sameSubnet(it) }
+        ?: usable.firstOrNull { it is Inet4Address }
+        ?: usable.firstOrNull()
+        ?: candidates.firstOrNull()
+}
 
 internal class DiscoveryPolicy(private val start: () -> Unit, private val stop: () -> Unit) {
     private var online = false
@@ -95,7 +117,10 @@ internal class Discovery(context: Context, private val paired: (String) -> Boole
                 override fun onServiceResolved(result: NsdServiceInfo) = active {
                     val txt = result.attributes
                     val id = txt["id"]?.decodeToString().orEmpty(); val name = txt["name"]?.decodeToString().orEmpty()
-                    val host = result.host
+                    val advertised = if (android.os.Build.VERSION.SDK_INT >= 34) result.hostAddresses else listOfNotNull(result.host)
+                    val local = network?.let { connectivity.getLinkProperties(it) }?.linkAddresses.orEmpty()
+                        .map { it.address to it.prefixLength }
+                    val host = chooseAddress(advertised, local)
                     if (current[info.serviceName] === info && txt["v"]?.decodeToString() == "1" &&
                         id.matches(Regex("[0-9a-f]{16}")) && name.isNotBlank() && host != null && result.port in 1..65535) {
                         known[info.serviceName] = Desktop(id, name, InetSocketAddress(host, result.port)); publish()

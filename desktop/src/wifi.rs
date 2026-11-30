@@ -1,4 +1,4 @@
-use mdns_sd::{ServiceDaemon, ServiceInfo};
+use mdns_sd::{IfKind, ServiceDaemon, ServiceInfo};
 use pocketperiph_secure::{
     accept_pair, accept_reconnect, key_id, preface, Identity, Key, Mode, PairingCode, SecureStream,
 };
@@ -244,6 +244,16 @@ impl Wifi {
         let port = listener.local_addr()?.port();
         let desktop = id.desktop_id();
         let mdns = ServiceDaemon::new().map_err(io::Error::other)?;
+        // Advertise only addresses a phone on the LAN can reach: the listener is IPv4-only, and
+        // loopback, link-local, VPN and VM/container bridges (Docker, OrbStack, Hyper-V) would
+        // otherwise be offered to the phone, which may pick one and time out.
+        let mut hidden = vec![IfKind::IPv6, IfKind::LoopbackV4, IfKind::LoopbackV6];
+        for interface in if_addrs::get_if_addrs().unwrap_or_default() {
+            if !advertisable(&interface.name, interface.ip()) {
+                hidden.push(IfKind::Addr(interface.ip()));
+            }
+        }
+        mdns.disable_interface(hidden).map_err(io::Error::other)?;
         let info = ServiceInfo::new(
             "_pocketperiph._tcp.local.",
             &desktop,
@@ -395,4 +405,65 @@ pub fn command(cmd: &str, arg: &str) -> io::Result<()> {
         _ => println!("{reply}"),
     };
     Ok(())
+}
+
+/// Whether an interface address is worth advertising over mDNS to phones on the LAN.
+fn advertisable(name: &str, ip: std::net::IpAddr) -> bool {
+    const VIRTUAL: &[&str] = &[
+        "bridge",
+        "vmenet",
+        "vmnet",
+        "vboxnet",
+        "utun",
+        "tun",
+        "tap",
+        "wg",
+        "tailscale",
+        "zt",
+        "docker",
+        "veth",
+        "virbr",
+        "br-",
+        "lxc",
+        "lxdbr",
+        "cni",
+        "flannel",
+        "podman",
+        "awdl",
+        "llw",
+        "anpi",
+        "vEthernet",
+        "VirtualBox",
+        "VMware",
+        "Hyper-V",
+        "ZeroTier",
+        "Tailscale",
+    ];
+    let std::net::IpAddr::V4(v4) = ip else {
+        return false;
+    };
+    !(v4.is_loopback() || v4.is_link_local() || v4.is_unspecified())
+        && !VIRTUAL.iter().any(|prefix| name.starts_with(prefix))
+}
+
+#[cfg(test)]
+mod advertise_tests {
+    use super::advertisable;
+
+    #[test]
+    fn only_lan_ipv4_is_advertised() {
+        assert!(advertisable("en0", "192.168.5.11".parse().unwrap()));
+        assert!(advertisable("wlan0", "10.0.0.2".parse().unwrap()));
+        assert!(advertisable("Wi-Fi", "10.0.0.2".parse().unwrap()));
+        assert!(!advertisable("bridge100", "192.168.139.3".parse().unwrap()));
+        assert!(!advertisable("docker0", "172.17.0.1".parse().unwrap()));
+        assert!(!advertisable(
+            "vEthernet (WSL)",
+            "172.20.0.1".parse().unwrap()
+        ));
+        assert!(!advertisable("utun4", "100.124.0.2".parse().unwrap()));
+        assert!(!advertisable("en9", "169.254.33.72".parse().unwrap()));
+        assert!(!advertisable("lo0", "127.0.0.1".parse().unwrap()));
+        assert!(!advertisable("en0", "fe80::1".parse().unwrap()));
+    }
 }
