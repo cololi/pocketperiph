@@ -61,3 +61,6 @@ pub trait SpeakerSource: Send {
 
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
 pub mod pipewire;
+
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+pub mod pipewire_sink;

@@ -4,7 +4,7 @@
 Send PC audio to the phone speaker: when the phone enables channel 2, stream 10 ms Opus frames from a `SpeakerSource`. On Linux the source is a PipeWire virtual output "PocketPeriph Speaker" that apps can play into. Test sources (tone, WAV) work on every OS.
 
 ## Files you may touch
-- `desktop/**` except `desktop/src/audio/mod.rs` (lead). You may edit `desktop/src/audio/pipewire.rs` only to share private helpers; put the sink in a new `desktop/src/audio/pipewire_sink.rs` (declare it in `audio/mod.rs`? No: ask the lead in your report; instead declare it from `pipewire.rs` as `pub mod sink;`-style or re-export, whichever compiles without touching `mod.rs`).
+- `desktop/**` except `desktop/src/audio/mod.rs` (lead). Put the PipeWire speaker in `desktop/src/audio/pipewire_sink.rs` (already declared in `mod.rs`, replace its stub). You may edit `desktop/src/audio/pipewire.rs` only to share helpers with the sink.
 - `desktop/tests/**`, `tools/linux-test/**`, `Cargo.lock`.
 
 ## Interfaces you must honor
