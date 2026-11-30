@@ -47,6 +47,16 @@ Turn an idle Android phone into a microphone and speaker for Windows, macOS and 
 | Real phone -> PipeWire source in a Linux container (OrbStack) | lead | 005-007 | todo |
 | Real call app on a Linux desktop | owner | all | todo (needs a Linux machine) |
 
+## M2 tasks
+
+| Task | Branch | Depends on | Status |
+| --- | --- | --- | --- |
+| AEC_MODE / AEC_STATS protocol, SpeakerSource + EchoCanceller interfaces | lead | — | done |
+| 008 aec-native (WebRTC APM for Android + host ERLE test) | `task/008-aec-native` | — | in progress |
+| 009 android-speaker-aec | `task/009-android-speaker-aec` | — | in progress |
+| 010 desktop-speaker (PipeWire sink + test sources, sender) | `task/010-desktop-speaker` | 007 merged | todo |
+| 011 ERLE harness in tools/latency + on-device measurement | `task/011-erle-harness` | 008-010 | todo |
+
 ## Risks
 
 - Android 14+ "while-in-use" rules: a microphone foreground service started from the background (adb shell, boot) may be refused or get silenced audio. M1 phone test checks this on the Xiaomi; the answer shapes docked mode (criterion 8, M5).
@@ -64,6 +74,9 @@ Turn an idle Android phone into a microphone and speaker for Windows, macOS and 
 - 2026-11-30: Opus on the phone via libopus 1.5.2 built with the NDK (not MediaCodec), so 10 ms frames, FEC and settings are under our control; the same JNI library will host WebRTC AEC in M2.
 - 2026-11-30: Desktop mic pipeline is push-based: a 10 ms playout clock writes one frame per tick into a MicSink; pulled backends (PipeWire) keep a 100 ms ring. Jitter target 40 ms, cap 120 ms, FEC then PLC then silence.
 - 2026-11-30: Linux tested on the Mac in an OrbStack container running PipeWire; the phone reaches it through `adb reverse` on the Mac plus a published port.
+
+- 2026-11-30: M2 echo cancellation: WebRTC APM (AEC3 + NS + AGC2) on the phone, reference = exact PCM handed to AudioTrack (so network jitter is outside the loop). AEC_MODE lets the desktop switch off / WebRTC / platform / AEC-only for measurement; AEC_STATS reports ERLE and delay. Speaker plays with USAGE_MEDIA and never changes the phone's audio mode or routing.
+- 2026-11-30: Owner gave standing autonomy until the app is complete ("don't ask me anything; you can do anything"). Milestone reports continue.
 
 ## Log
 

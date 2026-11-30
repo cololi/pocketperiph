@@ -110,6 +110,52 @@
       }
     },
     {
+      "name": "aec_mode_webrtc",
+      "hex": "01000002000000060000000000001b58",
+      "hex_rest": "0801",
+      "frame": {
+        "channel": 0,
+        "seq": 6,
+        "timestamp_us": 7000
+      },
+      "control": {
+        "type": "aec_mode",
+        "mode": 1
+      }
+    },
+    {
+      "name": "aec_stats",
+      "hex": "01000006000000070000000000001f40",
+      "hex_rest": "090109f60028",
+      "frame": {
+        "channel": 0,
+        "seq": 7,
+        "timestamp_us": 8000
+      },
+      "control": {
+        "type": "aec_stats",
+        "mode": 1,
+        "erle_centi_db": 2550,
+        "delay_ms": 40
+      }
+    },
+    {
+      "name": "aec_stats_unknown_erle",
+      "hex": "01000006000000080000000000002328",
+      "hex_rest": "090080000000",
+      "frame": {
+        "channel": 0,
+        "seq": 8,
+        "timestamp_us": 9000
+      },
+      "control": {
+        "type": "aec_stats",
+        "mode": 0,
+        "erle_centi_db": -32768,
+        "delay_ms": 0
+      }
+    },
+    {
       "name": "mic_audio_frame",
       "hex": "01010004000000070000000000002710",
       "hex_rest": "deadbeef",
@@ -159,6 +205,11 @@
     {
       "name": "stream_control_too_short",
       "hex": "01000002000000000000000000000000 0701",
+      "error": "Malformed"
+    },
+    {
+      "name": "aec_stats_too_short",
+      "hex": "01000003000000000000000000000000 0901 09",
       "error": "Malformed"
     }
   ],

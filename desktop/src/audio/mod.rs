@@ -36,5 +36,28 @@ pub trait MicSink: Send {
     }
 }
 
+/// Where PC audio for the phone speaker comes from: the monitor of a virtual
+/// output device (PipeWire sink on Linux; VB-CABLE / BlackHole in M4) or a test
+/// signal.
+///
+/// The speaker sender runs its own 10 ms clock and sends exactly one frame per
+/// tick. Each tick it calls `read_frame`; when the source has less than a full
+/// frame buffered it returns `Ok(false)` and the sender sends silence instead.
+/// Implementations fed by the OS keep a ring of at most 100 ms and drop the
+/// oldest audio on overflow.
+pub trait SpeakerSource: Send {
+    /// Name for logs, e.g. `pipewire:PocketPeriph Speaker` or `tone:1000`.
+    fn name(&self) -> String;
+
+    /// Fill `frame` with the next 10 ms of mono f32 audio at 48 kHz. Never blocks.
+    /// Returns `Ok(false)` (frame untouched) when a full frame is not available.
+    fn read_frame(&mut self, frame: &mut Frame) -> io::Result<bool>;
+
+    /// Release resources. Called once before drop.
+    fn close(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
 pub mod pipewire;

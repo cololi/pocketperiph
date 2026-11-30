@@ -199,6 +199,13 @@ wire_values!(
     ProtocolError = 3
 );
 wire_values!(Codec, Opus = 1, PcmS16Le = 2);
+wire_values!(
+    AecModeKind,
+    Off = 0,
+    WebRtc = 1,
+    Platform = 2,
+    WebRtcAecOnly = 3
+);
 
 fn encode_name(bytes: &mut Vec<u8>, name: &str) -> Result<(), EncodeError> {
     if name.len() > MAX_NAME_LEN {
@@ -230,6 +237,15 @@ fn decode_name(mut input: &[u8]) -> Result<String, DecodeError> {
     Ok(std::str::from_utf8(name)
         .map_err(|_| DecodeError::Malformed)?
         .to_owned())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AecModeKind {
+    Off,
+    WebRtc,
+    Platform,
+    WebRtcAecOnly,
+    Unknown(u8),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -265,6 +281,15 @@ pub enum ControlMessage {
     StreamControl {
         channel: Channel,
         enable: bool,
+    },
+    AecMode {
+        mode: AecModeKind,
+    },
+    AecStats {
+        mode: AecModeKind,
+        /// Hundredths of a dB; `i16::MIN` when unknown.
+        erle_centi_db: i16,
+        delay_ms: u16,
     },
     /// A type byte this version does not know. Receivers ignore it.
     Unknown {
@@ -327,6 +352,16 @@ impl ControlMessage {
             Self::StreamControl { channel, enable } => {
                 bytes.extend([7, channel.to_u8(), u8::from(*enable)]);
             }
+            Self::AecMode { mode } => bytes.extend([8, mode.to_u8()]),
+            Self::AecStats {
+                mode,
+                erle_centi_db,
+                delay_ms,
+            } => {
+                bytes.extend([9, mode.to_u8()]);
+                bytes.extend(erle_centi_db.to_be_bytes());
+                bytes.extend(delay_ms.to_be_bytes());
+            }
             Self::Unknown { msg_type } => bytes.push(*msg_type),
         }
         Ok(bytes)
@@ -366,6 +401,14 @@ impl ControlMessage {
             7 => Self::StreamControl {
                 channel: Channel::from_u8(byte(&mut input)?),
                 enable: byte(&mut input)? != 0,
+            },
+            8 => Self::AecMode {
+                mode: AecModeKind::from_u8(byte(&mut input)?),
+            },
+            9 => Self::AecStats {
+                mode: AecModeKind::from_u8(byte(&mut input)?),
+                erle_centi_db: i16::from_be_bytes(take(&mut input)?),
+                delay_ms: u16::from_be_bytes(take(&mut input)?),
             },
             msg_type => Self::Unknown { msg_type },
         })

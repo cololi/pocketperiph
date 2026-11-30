@@ -39,6 +39,8 @@ Strings are a 1-byte length followed by that many bytes of UTF-8, at most 64 byt
 | `0x05` | BYE | `reason: u8` |
 | `0x06` | STREAM_CONFIG | `channel: u8`, `codec: u8`, `sample_rate: u32`, `channels: u8`, `frame_us: u16` |
 | `0x07` | STREAM_CONTROL | `channel: u8`, `enable: u8` (0 off, any other value on; encoders write 1) |
+| `0x08` | AEC_MODE | `mode: u8` (desktop → phone) |
+| `0x09` | AEC_STATS | `mode: u8`, `erle_centi_db: i16`, `delay_ms: u16` (phone → desktop, about once a second while the mic is on) |
 
 Values:
 
@@ -46,6 +48,8 @@ Values:
 - HELLO_ACK `status`: `0` ok, `1` version mismatch, `2` busy (desktop already has a phone on this port).
 - BYE `reason`: `0` unspecified, `1` shutdown, `2` user stopped, `3` protocol error.
 - `codec`: `1` Opus, `2` PCM signed 16-bit little-endian (debug only).
+- AEC `mode`: `0` off (raw mic), `1` WebRTC AEC3 + noise suppression + AGC (default), `2` Android platform AcousticEchoCanceler, `3` WebRTC AEC3 only (no NS/AGC; used to measure ERLE). Unknown modes: the phone keeps its current mode.
+- `erle_centi_db`: echo return loss enhancement in hundredths of a dB as estimated by the active canceller; `i16::MIN` when unknown (mode 0 or 2, or not converged).
 
 ## Session
 
@@ -61,6 +65,10 @@ Values:
 Each payload is exactly one encoded audio frame as announced by STREAM_CONFIG: v1 uses Opus, 48 kHz, mono, 10 ms (`frame_us = 10000`), application VOIP. `seq` gaps mean loss; receivers run packet-loss concealment. `timestamp_us` is the capture time of the frame's first sample, on the sender's clock. `seq` restarts at 0 after each STREAM_CONFIG.
 
 Receivers keep a jitter buffer. v1 target: 40 ms, adapting later (M5).
+
+Speaker (channel 2): the phone is the receiver, so after HELLO_ACK it sends `STREAM_CONTROL(channel=2, enable=1)` when it is ready to play. The desktop then sends STREAM_CONFIG for channel 2 and 10 ms Opus frames of what the PC plays into the virtual speaker (silence is sent as normal frames so the phone's echo canceller and clock see a continuous stream).
+
+Echo cancellation runs on the phone. The far-end reference is exactly the PCM the phone hands to its audio output, so network jitter does not affect the canceller. The phone applies AEC_MODE immediately; the default on each connection is `1`.
 
 ## Conformance
 

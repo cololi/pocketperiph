@@ -73,6 +73,14 @@ fn control_fields(message: &ControlMessage) -> Value {
         StreamControl { channel, enable } => {
             json!({"type":"stream_control", "channel":channel.to_u8(), "enable":enable})
         }
+        AecMode { mode } => json!({"type":"aec_mode", "mode":mode.to_u8()}),
+        AecStats {
+            mode,
+            erle_centi_db,
+            delay_ms,
+        } => {
+            json!({"type":"aec_stats", "mode":mode.to_u8(), "erle_centi_db":erle_centi_db, "delay_ms":delay_ms})
+        }
         Unknown { msg_type } => json!({"type":"unknown", "msg_type":msg_type}),
     }
 }

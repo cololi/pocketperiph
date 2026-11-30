@@ -82,6 +82,14 @@ fn control_round_trips_truncations_and_extensions() {
             channel: Channel::Unknown(9),
             enable: false,
         },
+        AecMode {
+            mode: AecModeKind::Unknown(77),
+        },
+        AecStats {
+            mode: AecModeKind::WebRtcAecOnly,
+            erle_centi_db: i16::MIN,
+            delay_ms: u16::MAX,
+        },
         Unknown { msg_type: 254 },
     ] {
         let mut bytes = message.encode().unwrap();
