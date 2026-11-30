@@ -11,11 +11,47 @@ use cpal::{
 };
 use std::{
     io,
+    panic::{catch_unwind, AssertUnwindSafe},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        mpsc, Arc, Mutex, OnceLock,
     },
+    thread,
 };
+
+/// Runs `job` on one process-wide audio thread that never exits.
+///
+/// cpal's WASAPI backend keeps a process-wide COM device enumerator in a `OnceLock`,
+/// created in the (thread-local, STA) COM apartment of the first thread that touches it.
+/// When that thread exits, COM is uninitialised and later calls from any other thread
+/// crash with an access violation (seen on the Windows CI runner). Every cpal host,
+/// device and stream call (enumerate, open, build, drop) therefore goes through here.
+fn on_audio_thread<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> T {
+    type Job = Box<dyn FnOnce() + Send>;
+    static QUEUE: OnceLock<Mutex<mpsc::Sender<Job>>> = OnceLock::new();
+    let queue = QUEUE.get_or_init(|| {
+        let (sender, receiver) = mpsc::channel::<Job>();
+        thread::Builder::new()
+            .name("pocketperiph-audio".into())
+            .spawn(move || {
+                for job in receiver {
+                    // A panicking job must not kill the thread that owns the COM apartment.
+                    let _ = catch_unwind(AssertUnwindSafe(job));
+                }
+            })
+            .expect("spawn audio thread");
+        Mutex::new(sender)
+    });
+    let (done, result) = mpsc::sync_channel(1);
+    queue
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .send(Box::new(move || {
+            let _ = done.send(job());
+        }))
+        .expect("audio thread is alive");
+    result.recv().expect("audio thread job panicked")
+}
 
 #[cfg(windows)]
 const MIC: &str = "CABLE Input (VB-Audio Virtual Cable)";
@@ -135,6 +171,10 @@ fn configurations(
 }
 
 pub fn list_devices() -> io::Result<()> {
+    on_audio_thread(print_devices)
+}
+
+fn print_devices() -> io::Result<()> {
     let host = cpal::default_host();
     for output in [true, false] {
         println!("{} devices:", if output { "Output" } else { "Input" });
@@ -239,6 +279,12 @@ impl Running {
         }
         Err(last_error)
     }
+    /// Drops the stream on the audio thread (see `on_audio_thread`).
+    fn stop(&mut self) {
+        if let Some(stream) = self.stream.take() {
+            on_audio_thread(move || drop(stream));
+        }
+    }
     fn check(&self) -> io::Result<()> {
         if self.stream.is_none() || self.failed.load(Ordering::Acquire) {
             Err(io::Error::new(
@@ -248,6 +294,11 @@ impl Running {
         } else {
             Ok(())
         }
+    }
+}
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 fn fail(flag: &AtomicBool, error: impl std::fmt::Display) {
@@ -382,12 +433,15 @@ pub struct DeviceMicSink {
 }
 impl DeviceMicSink {
     pub fn open(name: Option<&str>) -> io::Result<Self> {
-        let device = select(name, true)?;
-        let (running, writer) = Running::open(&device, true, |config, failed| {
-            let (writer, reader) = frame_ring();
-            Ok((build!(render, &device, config, reader, failed)?, writer))
-        })?;
-        Ok(Self { running, writer })
+        let name = name.map(str::to_owned);
+        on_audio_thread(move || {
+            let device = select(name.as_deref(), true)?;
+            let (running, writer) = Running::open(&device, true, |config, failed| {
+                let (writer, reader) = frame_ring();
+                Ok((build!(render, &device, config, reader, failed)?, writer))
+            })?;
+            Ok(Self { running, writer })
+        })
     }
 }
 impl MicSink for DeviceMicSink {
@@ -400,7 +454,7 @@ impl MicSink for DeviceMicSink {
         Ok(())
     }
     fn close(&mut self) -> io::Result<()> {
-        self.running.stream.take();
+        self.running.stop();
         Ok(())
     }
 }
@@ -411,12 +465,15 @@ pub struct DeviceSpeakerSource {
 }
 impl DeviceSpeakerSource {
     pub fn open(name: Option<&str>) -> io::Result<Self> {
-        let device = select(name, false)?;
-        let (running, reader) = Running::open(&device, LOOPBACK, |config, failed| {
-            let (writer, reader) = frame_ring();
-            Ok((build!(capture, &device, config, writer, failed)?, reader))
-        })?;
-        Ok(Self { running, reader })
+        let name = name.map(str::to_owned);
+        on_audio_thread(move || {
+            let device = select(name.as_deref(), false)?;
+            let (running, reader) = Running::open(&device, LOOPBACK, |config, failed| {
+                let (writer, reader) = frame_ring();
+                Ok((build!(capture, &device, config, writer, failed)?, reader))
+            })?;
+            Ok(Self { running, reader })
+        })
     }
 }
 impl SpeakerSource for DeviceSpeakerSource {
@@ -428,7 +485,7 @@ impl SpeakerSource for DeviceSpeakerSource {
         Ok(self.reader.capture(frame))
     }
     fn close(&mut self) -> io::Result<()> {
-        self.running.stream.take();
+        self.running.stop();
         Ok(())
     }
 }
@@ -463,7 +520,7 @@ mod tests {
 
     #[test]
     fn virtual_microphone() {
-        if let Err(err) = select(None, true) {
+        if let Err(err) = on_audio_thread(|| select(None, true).map(drop)) {
             assert_eq!(err.kind(), io::ErrorKind::NotFound);
             eprintln!("Skipping virtual microphone: {err}");
             return;
@@ -477,7 +534,7 @@ mod tests {
 
     #[test]
     fn speaker_capture() {
-        if let Err(err) = select(None, false) {
+        if let Err(err) = on_audio_thread(|| select(None, false).map(drop)) {
             assert_eq!(err.kind(), io::ErrorKind::NotFound);
             eprintln!("Skipping speaker capture: {err}");
             return;
@@ -491,11 +548,12 @@ mod tests {
 
     #[test]
     fn default_output_plays_silence() {
-        let Some(name) = cpal::default_host()
-            .default_output_device()
-            .and_then(|device| names(&device))
-            .and_then(|list| list.into_iter().next())
-        else {
+        let Some(name) = on_audio_thread(|| {
+            cpal::default_host()
+                .default_output_device()
+                .and_then(|device| names(&device))
+                .and_then(|list| list.into_iter().next())
+        }) else {
             eprintln!("Skipping output smoke test: no usable default output");
             return;
         };
@@ -509,11 +567,12 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn default_input_captures_a_frame() {
-        let Some(name) = cpal::default_host()
-            .default_input_device()
-            .and_then(|device| names(&device))
-            .and_then(|list| list.into_iter().next())
-        else {
+        let Some(name) = on_audio_thread(|| {
+            cpal::default_host()
+                .default_input_device()
+                .and_then(|device| names(&device))
+                .and_then(|list| list.into_iter().next())
+        }) else {
             eprintln!("Skipping input smoke test: no usable default input");
             return;
         };
