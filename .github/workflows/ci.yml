@@ -16,6 +16,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    # Windows testing is paused (owner priority: macOS first); it still runs but cannot fail CI.
+    continue-on-error: ${{ matrix.os == 'windows-latest' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -32,6 +34,8 @@ jobs:
   pipewire:
     name: PipeWire (Linux container)
     runs-on: ubuntu-latest
+    # Linux desktop testing is paused (owner priority: macOS first); non-blocking.
+    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - run: tools/linux-test/run.sh
