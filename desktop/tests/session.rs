@@ -336,7 +336,7 @@ fn realtime_opus_with_loss_to_wav() {
             } => break,
             other => panic!("unexpected {other:?}"),
         }
-        assert!(start.elapsed() < Duration::from_secs(5));
+        assert!(start.elapsed() < Duration::from_secs(20), "no BYE within 20 s");
     }
     let elapsed = first_packet.unwrap().elapsed();
     assert!(

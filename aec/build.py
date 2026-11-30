@@ -86,7 +86,7 @@ cpu = '{triple.split('-')[0]}'
 endian = 'little'
 [built-in options]
 c_args = ['-fPIC', '-fvisibility=hidden']
-cpp_args = ['-fPIC', '-fvisibility=hidden']
+cpp_args = ['-fPIC', '-fvisibility=hidden', '-include', 'cstdint']
 cpp_link_args = ['-Wl,-z,max-page-size=16384']
 """)
         build('android/' + abi, ['--cross-file', cross, '-Dgnustl=disabled'])
@@ -95,7 +95,8 @@ cpp_link_args = ['-Wl,-z,max-page-size=16384']
 def host(test):
     if shutil.which('clang++') and 'CXX' not in os.environ:
         os.environ.update(CC='clang', CXX='clang++')
-    out = build('host', [])
+    # Newer libstdc++ no longer pulls <cstdint> in transitively; webrtc 2.1 relies on it.
+    out = build('host', ['-Dcpp_args=-include cstdint'])
     flags = ['-framework', 'Foundation'] if sys.platform == 'darwin' else ['-pthread', '-lrt', '-ldl']
     run(os.environ.get('CXX', 'c++'), '-O2', '-std=c++17', '-DWEBRTC_POSIX',
         '-I', out / 'include', '-I', out / 'include/webrtc-audio-processing-2',
