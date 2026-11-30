@@ -5,4 +5,9 @@ license.workspace = true
 version.workspace = true
 
 [dependencies]
+clap = { version = "4", default-features = false, features = ["derive", "std", "help", "usage", "error-context"] }
+ctrlc = "3"
+env_logger = { version = "0.11", default-features = false }
+hostname = "0.4"
+log = "0.4"
 pocketperiph-proto = { path = "../proto" }
