@@ -20,13 +20,22 @@ internal class TestVolume(private val remembered: () -> VolumeLevels?, private v
         if (applied != level) save(VolumeLevels(previous, applied))
         return previous
     }
-    fun restore() {
+    /**
+     * Puts the remembered volume back and forgets it. An explicit RESTORE from the test tool
+     * (`force`) always restores: the phone itself may have changed the level during the run
+     * (HyperOS lowered 13 to 7 in one measurement), and leaving it loud is worse than undoing a
+     * rare manual change. Automatic recovery when the service starts or stops only restores if
+     * the level is still the one the hook applied, so a user's own choice survives.
+     */
+    fun restore(force: Boolean = false) {
         try {
-            remembered()?.let { if (read() == it.applied) write(it.previous) }
+            remembered()?.let { if (force || read() == it.applied) write(it.previous) }
         } finally {
             save(null)
         }
     }
+    /** Drops the remembered level without touching the current volume. */
+    fun forget() = save(null)
 }
 
 class TestHookReceiver : BroadcastReceiver() {
@@ -54,7 +63,14 @@ class TestHookReceiver : BroadcastReceiver() {
                 val previous = control.set(level)
                 Log.i("PocketPeriph", "test volume set=$level previous=$previous")
             }
-            "dev.pocketperiph.action.RESTORE_MEDIA_VOLUME" -> control.restore()
+            "dev.pocketperiph.action.RESTORE_MEDIA_VOLUME" -> {
+                control.restore(force = true)
+                Log.i("PocketPeriph", "test volume restored")
+            }
+            "dev.pocketperiph.action.FORGET_MEDIA_VOLUME" -> {
+                control.forget()
+                Log.i("PocketPeriph", "test volume forgotten")
+            }
             else -> return
         }
         if (isOrderedBroadcast) resultCode = Activity.RESULT_OK

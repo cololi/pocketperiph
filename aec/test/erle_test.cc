@@ -80,8 +80,8 @@ Signals synthesize() {
 }
 
 std::vector<double> process(const Signals& signals, double gain, bool enabled,
-                            const webrtc::EchoCanceller3Config& echo_settings) {
-    auto apm = pocketperiph::create(false, false, echo_settings, enabled);
+                            const webrtc::EchoCanceller3Config& echo_settings, bool mode_one = false) {
+    auto apm = pocketperiph::create(mode_one, mode_one, echo_settings, enabled);
     if (!apm) throw std::runtime_error("APM initialization failed");
     std::vector<double> output(duration);
     std::array<int16_t, frame_size> render, capture;
@@ -98,6 +98,27 @@ std::vector<double> process(const Signals& signals, double gain, bool enabled,
         std::copy(capture.begin(), capture.end(), output.begin() + start);
     }
     return output;
+}
+
+template<typename Sample>
+double energy(const std::vector<Sample>& samples, int start = warmup) {
+    return std::inner_product(samples.begin() + start, samples.end(), samples.begin() + start, 0.0);
+}
+
+bool mode_one_erle(Signals& signals, const webrtc::EchoCanceller3Config& settings) {
+    double scale = 32768 * std::pow(10., -12. / 20.) / std::sqrt(energy(signals.render, 0) / duration);
+    for (auto& sample : signals.render) sample = pcm(sample * scale);
+    constexpr int reflection = rate / 3;
+    for (int pos = delay; pos < duration; ++pos) {
+        double linear = 0.5 * signals.render[pos - delay];
+        signals.echo[pos] = 4000 * std::tanh(linear / 4000);
+        if (pos >= delay + reflection) signals.echo[pos] += 0.11 * signals.render[pos - delay - reflection];
+    }
+    auto output = process(signals, 0, true, settings, true);
+    double erle = 10 * std::log10(energy(signals.echo) / energy(output));
+    double render_dbfs = 10 * std::log10(energy(signals.render, 0) / duration / (32768. * 32768.));
+    std::printf("Mode-1 nonlinear echo (render %.2f dBFS): ERLE %.2f dB (minimum 25 dB)\n", render_dbfs, erle);
+    return std::isfinite(erle) && erle >= 25;
 }
 
 constexpr int max_lag = 2 * frame_size;
@@ -186,9 +207,6 @@ int main(int argc, char** argv) {
     } else if (argc != 1 && !disabled) return 2;
     auto signals = synthesize();
     auto output = process(signals, 0, !disabled, settings);
-    auto energy = [](const auto& samples) {
-        return std::inner_product(samples.begin() + warmup, samples.end(), samples.begin() + warmup, 0.0);
-    };
     double erle = 10 * std::log10(energy(signals.echo) / energy(output));
     std::printf("Single-talk ERLE%s: %.2f dB (minimum 25 dB)\n", disabled ? " (--no-aec)" : "", erle);
     if (!std::isfinite(erle)) return 1;
@@ -196,5 +214,6 @@ int main(int argc, char** argv) {
     if (disabled) return 0;
     bool passed = true;
     for (int ratio : {6, 0, -6}) if (!double_talk(signals, ratio, settings)) passed = false;
+    if (!mode_one_erle(signals, settings)) passed = false;
     return passed ? 0 : 1;
 }

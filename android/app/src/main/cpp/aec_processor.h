@@ -15,7 +15,8 @@ inline webrtc::AudioProcessing::Config config(bool ns, bool agc) {
     settings.noise_suppression.enabled = ns;
     settings.noise_suppression.level = decltype(settings.noise_suppression)::kHigh;
     settings.gain_controller2.enabled = agc;
-    settings.gain_controller2.adaptive_digital.enabled = agc;
+    settings.gain_controller2.adaptive_digital.enabled = false;
+    settings.gain_controller2.fixed_digital.gain_db = 0.0f;
     return settings;
 }
 

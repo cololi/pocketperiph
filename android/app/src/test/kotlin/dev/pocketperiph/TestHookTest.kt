@@ -18,6 +18,26 @@ class TestHookTest {
         hook().restore()
         assertEquals(volume, 3)
     }
+    @Test fun explicitRestoreUndoesAPhoneSideChange() {
+        var stored: VolumeLevels? = null
+        var volume = 0
+        fun hook() = TestVolume({ stored }, { stored = it }, { volume }, { volume = it })
+        hook().set(13)
+        volume = 7 // the phone lowered it during the run
+        hook().restore(force = true)
+        assertEquals(volume, 0)
+        assertNull(stored)
+    }
+    @Test fun forgetKeepsCurrentVolume() {
+        var stored: VolumeLevels? = null
+        var volume = 7
+        fun hook() = TestVolume({ stored }, { stored = it }, { volume }, { volume = it })
+        hook().set(0)
+        hook().forget()
+        assertNull(stored)
+        hook().restore(force = true)
+        assertEquals(volume, 0)
+    }
     @Test fun userChangeSurvivesRecovery() {
         var stored: VolumeLevels? = null
         var volume = 3

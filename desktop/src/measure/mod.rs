@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+mod named_playback;
 mod signal;
 
 use crate::{adb, audio, speaker, Server, Session};
@@ -216,9 +218,17 @@ impl audio::SpeakerSource for Source {
 struct Playback {
     file: tempfile::NamedTempFile,
     child: Option<Child>,
+    #[cfg(target_os = "macos")]
+    device: Option<String>,
+    #[cfg(target_os = "macos")]
+    named: Option<named_playback::Player>,
 }
 impl Playback {
-    fn new(opts: &Options) -> io::Result<Self> {
+    fn new(opts: &Options, device: Option<&str>) -> io::Result<Self> {
+        #[cfg(not(target_os = "macos"))]
+        if device.is_some() {
+            return Err(io::Error::other("named near-end output requires macOS"));
+        }
         let file = tempfile::Builder::new().suffix(".wav").tempfile()?;
         let mut wav = hound::WavWriter::new(
             file.as_file(),
@@ -240,7 +250,14 @@ impl Playback {
                 .map_err(io::Error::other)?;
         }
         wav.finalize().map_err(io::Error::other)?;
-        Ok(Self { file, child: None })
+        Ok(Self {
+            file,
+            child: None,
+            #[cfg(target_os = "macos")]
+            device: device.map(str::to_owned),
+            #[cfg(target_os = "macos")]
+            named: None,
+        })
     }
     fn command() -> io::Result<&'static str> {
         if cfg!(target_os = "macos") {
@@ -253,7 +270,15 @@ impl Playback {
             ))
         }
     }
-    fn probe() -> io::Result<()> {
+    fn probe(device: Option<&str>) -> io::Result<()> {
+        if let Some(name) = device {
+            #[cfg(target_os = "macos")]
+            return named_playback::open(name).map(drop);
+            #[cfg(not(target_os = "macos"))]
+            return Err(io::Error::other(format!(
+                "named output '{name}' requires macOS"
+            )));
+        }
         let name = Self::command()?;
         Command::new(name).arg("--help").output().map_err(|err| {
             io::Error::other(format!(
@@ -263,6 +288,11 @@ impl Playback {
         Ok(())
     }
     fn start(&mut self) -> io::Result<()> {
+        #[cfg(target_os = "macos")]
+        if let Some(name) = &self.device {
+            self.named = Some(named_playback::Player::start(name, self.file.reopen()?)?);
+            return Ok(());
+        }
         self.child = Some(
             Command::new(Self::command()?)
                 .arg(self.file.path())
@@ -271,6 +301,10 @@ impl Playback {
         Ok(())
     }
     fn check(&mut self) -> io::Result<()> {
+        #[cfg(target_os = "macos")]
+        if let Some(player) = &mut self.named {
+            player.check()?;
+        }
         if let Some(child) = &mut self.child {
             if let Some(status) = child.try_wait()? {
                 self.child = None;
@@ -282,6 +316,8 @@ impl Playback {
         Ok(())
     }
     fn stop(&mut self) {
+        #[cfg(target_os = "macos")]
+        self.named.take();
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();
@@ -468,13 +504,14 @@ impl Record {
 
 impl Server {
     pub fn measure(self, opts: &Options, stop: Arc<AtomicBool>) -> io::Result<Value> {
-        self.measure_with_volume(opts, stop, None)
+        self.measure_with_volume(opts, stop, None, None)
     }
     fn measure_with_volume(
         mut self,
         opts: &Options,
         stop: Arc<AtomicBool>,
         volume: Option<(PathBuf, String, u8)>,
+        near_end_device: Option<&str>,
     ) -> io::Result<Value> {
         let phases = opts.phases()?;
         let records = Arc::new(Mutex::new(Vec::new()));
@@ -504,7 +541,7 @@ impl Server {
                     .map_err(io::Error::other)?,
                 configured: false,
                 player: if opts.double_talk {
-                    Some(Playback::new(opts)?)
+                    Some(Playback::new(opts, near_end_device)?)
                 } else {
                     None
                 },
@@ -758,6 +795,7 @@ impl Drop for Volume<'_> {
 }
 pub fn command(
     opts: Options,
+    near_end_device: Option<&str>,
     adb: &Path,
     name: String,
     port: u16,
@@ -765,7 +803,7 @@ pub fn command(
 ) -> io::Result<()> {
     opts.phases()?;
     if opts.double_talk {
-        Playback::probe()?;
+        Playback::probe(near_end_device)?;
     }
     let serial = loop {
         if stop.load(Ordering::Relaxed) {
@@ -808,6 +846,7 @@ pub fn command(
             &opts,
             stop,
             Some((adb.into(), guard.serial.clone(), opts.volume)),
+            near_end_device,
         )?;
         let text = serde_json::to_string_pretty(&report)?;
         println!("{text}");

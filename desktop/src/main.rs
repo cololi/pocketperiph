@@ -40,6 +40,9 @@ enum Command {
     MeasureAec {
         #[command(flatten)]
         options: pocketperiphd::measure::Options,
+        /// Play the near-end stimulus through this macOS output device.
+        #[arg(long, value_name = "NAME")]
+        near_end_device: Option<String>,
         #[arg(long, conflicts_with = "double_talk")]
         no_double_talk: bool,
     },
@@ -108,6 +111,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             Command::MeasureAec {
                 mut options,
+                near_end_device,
                 no_double_talk,
             } => {
                 options.double_talk &= !no_double_talk;
@@ -120,6 +124,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     .unwrap_or_else(|| "adb".into());
                 return Ok(pocketperiphd::measure::command(
                     options,
+                    near_end_device.as_deref(),
                     &adb,
                     args.name.unwrap_or(default_name()?),
                     args.port,

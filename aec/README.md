@@ -25,8 +25,8 @@ lock, so frames arriving during close are bypassed. Closing twice is safe.
 JNI copies PCM via fixed-size stack buffers rather than pinning the Java heap.
 
 The deterministic host test uses the same native configuration and processing
-functions as JNI, with noise suppression and AGC disabled. It synthesizes 30 s
-of band-limited, syllable-modulated playback with phrase pauses, convolves it
+functions as JNI. For the AEC-only gates it disables noise suppression and AGC.
+It synthesizes 30 s of band-limited, syllable-modulated playback with phrase pauses, convolves it
 with a direct tap (gain 0.5, 60 ms delay) and signed reflections decaying by
 60 dB in 200 ms, and adds white noise at −60 dBFS RMS. After a 10 s warm-up,
 it measures clean echo energy versus processed output energy over all remaining
@@ -42,6 +42,14 @@ all distortion or noise. At each ratio, correlated residual echo must not rise
 more than 6 dB above stock; only attenuation is diagnostic at −6 dB. These
 gates run by default. They do not measure acoustic performance or scheduling
 latency on a phone.
+
+A separate 30 s mode-1 gate runs AEC3, high noise suppression and AGC2 together.
+It scales the render to −12 dBFS RMS, soft-clips a 0.5-gain direct echo and adds
+a late reflection (gain 0.11, 333 ms after the direct path). The reflection
+extends the echo into phrase pauses. ERLE compares clean echo
+with the final capture output after the first 10 s, including pauses and noise.
+On macOS arm64, the original adaptive AGC scored **22.05 dB** (fails ≥25 dB);
+fixed **0 dB** gain with the AGC2 limiter retained scored **37.05 dB**.
 
 ### AEC3 double-talk tuning (macOS arm64)
 
