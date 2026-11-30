@@ -47,6 +47,52 @@ fn ack(status: HelloStatus) -> Vec<u8> {
 }
 
 #[test]
+fn split_reader_and_writer_round_trip() {
+    let (left, mut right) = sockets();
+    let desktop = Identity::generate().unwrap();
+    let phone = Identity::generate().unwrap();
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            preface(&mut right).unwrap();
+            let (stream, _) =
+                accept_reconnect(right, &desktop, |key| key == &phone.public_key()).unwrap();
+            let (mut reader, mut writer) = stream.try_split().unwrap();
+            let (ready, replies) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                for nonce in 0..64 {
+                    let packet = frame(ControlMessage::Ping { nonce });
+                    let mut bytes = vec![0; packet.len()];
+                    reader.read_exact(&mut bytes).unwrap();
+                    assert_eq!(bytes, packet);
+                    ready.send(nonce).unwrap();
+                }
+            });
+            for nonce in replies {
+                writer
+                    .write_all(&frame(ControlMessage::Pong {
+                        nonce,
+                        echo_timestamp_us: nonce,
+                    }))
+                    .unwrap();
+            }
+        });
+        let mut stream = reconnect(left, &phone, &desktop.public_key()).unwrap();
+        for nonce in 0..64 {
+            stream
+                .write_all(&frame(ControlMessage::Ping { nonce }))
+                .unwrap();
+            let reply = frame(ControlMessage::Pong {
+                nonce,
+                echo_timestamp_us: nonce,
+            });
+            let mut bytes = vec![0; reply.len()];
+            stream.read_exact(&mut bytes).unwrap();
+            assert_eq!(bytes, reply);
+        }
+    });
+}
+
+#[test]
 fn confirmed_pair_and_multi_record_stream() {
     let phone = Identity::generate().unwrap();
     let desktop = Identity::generate().unwrap();

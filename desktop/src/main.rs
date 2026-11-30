@@ -25,6 +25,8 @@ struct Args {
     exit_after_pongs: Option<u64>,
     #[arg(long, value_name = "none|wav:PATH|pipewire")]
     mic_sink: Option<String>,
+    #[arg(long, value_name = "none|tone:HZ|wav:PATH|pipewire")]
+    speaker_source: Option<String>,
     #[arg(long)]
     exit_after_mic_seconds: Option<u64>,
 }
@@ -89,6 +91,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         None => server.with_default_mic_sink(args.exit_after_mic_seconds)?,
     };
     let signal: Arc<std::sync::atomic::AtomicBool> = Arc::clone(&shutdown);
+    let server = server.with_speaker_source(args.speaker_source.as_deref())?;
     ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed))?;
     server.run(shutdown)?;
     Ok(())

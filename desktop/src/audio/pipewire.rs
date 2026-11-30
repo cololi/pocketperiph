@@ -315,6 +315,16 @@ fn run(
             *chunk.size_mut() = bytes as u32;
         })
         .register()?;
+    connect_audio(&stream, spa::utils::Direction::Output)?;
+    mainloop.run();
+    stream.disconnect()?;
+    Ok(())
+}
+
+pub(super) fn connect_audio(
+    stream: &pw::stream::StreamRc,
+    direction: spa::utils::Direction,
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut audio = spa::param::audio::AudioInfoRaw::new();
     audio.set_format(spa::param::audio::AudioFormat::F32LE);
     audio.set_rate(SAMPLE_RATE);
@@ -332,13 +342,11 @@ fn run(
             .0
             .into_inner();
     stream.connect(
-        spa::utils::Direction::Output,
+        direction,
         None,
         pw::stream::StreamFlags::MAP_BUFFERS | pw::stream::StreamFlags::RT_PROCESS,
         &mut [spa::pod::Pod::from_bytes(&bytes).ok_or("invalid audio format")?],
     )?;
-    mainloop.run();
-    stream.disconnect()?;
     Ok(())
 }
 

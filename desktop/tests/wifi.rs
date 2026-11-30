@@ -67,6 +67,8 @@ fn pairing_reconnect_and_usb_priority() {
     let port = wifi.port();
     let server = Server::bind(0, "desktop".into(), None, None)
         .unwrap()
+        .with_speaker_source(Some("tone:1000"))
+        .unwrap()
         .with_wifi(Some(wifi));
     let usb = server.port().unwrap();
     let stop = Arc::new(AtomicBool::new(false));
@@ -86,6 +88,47 @@ fn pairing_reconnect_and_usb_priority() {
     ctl.read_line(&mut paired).unwrap();
     assert_eq!(paired.trim(), "paired phone name=test phone");
     assert!(child.wait().unwrap().success());
+    first
+        .write_all(&frame(ControlMessage::StreamControl {
+            channel: Channel::SpeakerDown,
+            enable: true,
+        }))
+        .unwrap();
+    assert!(matches!(
+        read(&mut first),
+        ControlMessage::StreamConfig {
+            channel: Channel::SpeakerDown,
+            ..
+        }
+    ));
+    let mut decoder = opus::Decoder::new(48000, opus::Channels::Mono).unwrap();
+    let mut energy = 0.;
+    let mut tone = 0.;
+    for seq in 0..5 {
+        let mut bytes = vec![0; 16];
+        first.read_exact(&mut bytes).unwrap();
+        bytes.resize(16 + u16::from_be_bytes([bytes[2], bytes[3]]) as usize, 0);
+        first.read_exact(&mut bytes[16..]).unwrap();
+        let packet = Frame::decode(&bytes).unwrap().unwrap().0;
+        assert_eq!((packet.channel, packet.seq), (Channel::SpeakerDown, seq));
+        let mut pcm = [0.; 480];
+        assert_eq!(
+            decoder
+                .decode_float(&packet.payload, &mut pcm, false)
+                .unwrap(),
+            480
+        );
+        let (mut re, mut im) = (0., 0.);
+        for (index, sample) in pcm.into_iter().enumerate() {
+            let (sin, cos) = (std::f64::consts::TAU * index as f64 / 48.).sin_cos();
+            let value = f64::from(sample);
+            re += value * cos;
+            im += value * sin;
+            energy += value * value;
+        }
+        tone += 2. * (re * re + im * im) / 480.;
+    }
+    assert!(energy > 1. && tone > 0.85 * energy);
     let listing = cli(&["paired"]).output().unwrap();
     assert!(listing.status.success());
     let id = key_id(&phone.public_key());

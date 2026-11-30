@@ -44,12 +44,17 @@ impl Phone {
     }
 
     fn read(&mut self) -> (Frame, ControlMessage) {
+        let frame = self.frame();
+        assert_eq!(frame.channel, Channel::Control);
+        let message = ControlMessage::decode(&frame.payload).unwrap();
+        (frame, message)
+    }
+
+    fn frame(&mut self) -> Frame {
         let mut bytes = [0; 512];
         loop {
             if let Some(frame) = self.decoder.next_frame().unwrap() {
-                assert_eq!(frame.channel, Channel::Control);
-                let message = ControlMessage::decode(&frame.payload).unwrap();
-                return (frame, message);
+                return frame;
             }
             let size = self.stream.read(&mut bytes).unwrap();
             assert_ne!(size, 0, "unexpected EOF");
@@ -78,6 +83,258 @@ impl Phone {
             }
         );
     }
+}
+
+#[test]
+fn speaker_tone_clock_and_control() {
+    use std::time::Instant;
+    let server = Server::bind(0, "d".repeat(63), None, None)
+        .unwrap()
+        .with_speaker_source(Some("tone:1000"))
+        .unwrap();
+    let port = server.port().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let signal = stop.clone();
+    let handle = thread::spawn(move || server.run(signal).unwrap());
+    let mut phone = Phone::connect(port);
+    phone.hello(PROTOCOL_VERSION);
+    phone.ack(HelloStatus::Ok);
+    let control = |enable| ControlMessage::StreamControl {
+        channel: Channel::SpeakerDown,
+        enable,
+    };
+    phone.send(control(true));
+    let config = ControlMessage::StreamConfig {
+        channel: Channel::SpeakerDown,
+        codec: pocketperiph_proto::Codec::Opus,
+        sample_rate: 48000,
+        channels: 1,
+        frame_us: 10000,
+    };
+    assert_eq!(phone.read().1, config);
+    phone.send(control(true));
+    let mut decoder = opus::Decoder::new(48000, opus::Channels::Mono).unwrap();
+    let mut count = 0;
+    let mut epoch = None;
+    let mut energy = 0.;
+    let mut fundamental = 0.;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(2) {
+        let frame = phone.frame();
+        if frame.channel == Channel::Control {
+            let ControlMessage::Ping { nonce } = ControlMessage::decode(&frame.payload).unwrap()
+            else {
+                panic!("expected PING")
+            };
+            phone.send(ControlMessage::Pong {
+                nonce,
+                echo_timestamp_us: frame.timestamp_us,
+            });
+            continue;
+        }
+        assert_eq!(frame.channel, Channel::SpeakerDown);
+        let base = *epoch.get_or_insert_with(|| {
+            assert_eq!(frame.seq, 0);
+            frame.timestamp_us
+        });
+        assert_eq!(frame.timestamp_us - base, u64::from(frame.seq) * 10000);
+        let mut pcm = [0.; 480];
+        assert_eq!(
+            decoder
+                .decode_float(&frame.payload, &mut pcm, false)
+                .unwrap(),
+            480
+        );
+        let (mut real, mut imag) = (0., 0.);
+        for (index, sample) in pcm.into_iter().enumerate() {
+            let (sin, cos) = (std::f64::consts::TAU * index as f64 / 48.).sin_cos();
+            let sample = f64::from(sample);
+            real += cos * sample;
+            imag += sin * sample;
+            energy += sample * sample;
+        }
+        fundamental += 2. * (real * real + imag * imag) / 480.;
+        count += 1;
+    }
+    assert!((194..=206).contains(&count), "{count} frames in 2 seconds");
+    assert!(fundamental > 0.95 * energy && energy > 1.);
+    phone.send(control(false));
+    let disabled = Instant::now();
+    phone.send(ControlMessage::Ping { nonce: 17 });
+    loop {
+        let frame = phone.frame();
+        if frame.channel == Channel::SpeakerDown {
+            assert!(disabled.elapsed() < Duration::from_millis(50));
+        } else if matches!(
+            ControlMessage::decode(&frame.payload).unwrap(),
+            ControlMessage::Pong { nonce: 17, .. }
+        ) {
+            break;
+        }
+    }
+    thread::sleep(Duration::from_millis(75));
+    phone.send(ControlMessage::Ping { nonce: 18 });
+    while matches!(phone.read().1, ControlMessage::Ping { .. }) {}
+    phone.send(control(true));
+    assert_eq!(phone.read().1, config);
+    let first = phone.frame();
+    assert_eq!((first.channel, first.seq), (Channel::SpeakerDown, 0));
+    stop.store(true, Ordering::Relaxed);
+    handle.join().unwrap();
+}
+
+#[test]
+fn speaker_keeps_streaming_with_delayed_pongs() {
+    use std::{sync::mpsc, time::Instant};
+    for delay_ms in [150, 250] {
+        let server = Server::bind(0, "d".repeat(63), None, None)
+            .unwrap()
+            .with_speaker_source(Some("tone:1000"))
+            .unwrap();
+        let mut phone = Phone::connect(server.port().unwrap());
+        phone.stream.set_nodelay(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let signal = stop.clone();
+        let handle = thread::spawn(move || server.run(signal).unwrap());
+        phone.hello(PROTOCOL_VERSION);
+        phone.ack(HelloStatus::Ok);
+        phone.send(ControlMessage::StreamControl {
+            channel: Channel::SpeakerDown,
+            enable: true,
+        });
+        assert!(matches!(
+            phone.read().1,
+            ControlMessage::StreamConfig {
+                channel: Channel::SpeakerDown,
+                ..
+            }
+        ));
+        let mut responder = Phone {
+            stream: phone.stream.try_clone().unwrap(),
+            decoder: FrameDecoder::new(),
+            seq: phone.seq,
+        };
+        let (send, replies) = mpsc::channel::<(Instant, ControlMessage)>();
+        let writer = thread::spawn(move || {
+            for (due, pong) in replies {
+                thread::sleep(due.saturating_duration_since(Instant::now()));
+                responder.send(pong);
+            }
+        });
+        let mut frames = 0;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let frame = phone.frame();
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            if frame.channel == Channel::SpeakerDown {
+                frames += 1;
+            } else if let ControlMessage::Ping { nonce } =
+                ControlMessage::decode(&frame.payload).unwrap()
+            {
+                send.send((
+                    now + Duration::from_millis(delay_ms),
+                    ControlMessage::Pong {
+                        nonce,
+                        echo_timestamp_us: frame.timestamp_us,
+                    },
+                ))
+                .unwrap();
+            }
+        }
+        drop(send);
+        writer.join().unwrap();
+        stop.store(true, Ordering::Relaxed);
+        handle.join().unwrap();
+        assert!(
+            frames >= 294,
+            "{frames}/300 frames with {delay_ms} ms PONG delay"
+        );
+    }
+}
+
+#[test]
+fn stalled_speaker_reader_drops_audio_but_keeps_control() {
+    use std::time::Instant;
+    let server = Server::bind(0, "d".repeat(63), None, None)
+        .unwrap()
+        .with_speaker_source(Some("tone:1000"))
+        .unwrap();
+    let mut phone = Phone::connect(server.port().unwrap());
+    phone.stream.set_nodelay(true).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let signal = stop.clone();
+    let handle = thread::spawn(move || server.run(signal).unwrap());
+    phone.hello(PROTOCOL_VERSION);
+    phone.ack(HelloStatus::Ok);
+    let control = |enable| ControlMessage::StreamControl {
+        channel: Channel::SpeakerDown,
+        enable,
+    };
+    phone.send(control(true));
+    assert!(matches!(
+        phone.read().1,
+        ControlMessage::StreamConfig { .. }
+    ));
+    let mut last = phone.frame().seq;
+    for nonce in 0..20 {
+        thread::sleep(Duration::from_millis(100));
+        phone.send(ControlMessage::Ping { nonce });
+    }
+    phone.send(ControlMessage::Ping { nonce: 20 });
+    let mut audio = 0;
+    let mut gap = false;
+    let mut caught_up = false;
+    let resume = Instant::now();
+    while !gap || !caught_up {
+        assert!(
+            resume.elapsed() < Duration::from_secs(2),
+            "no sequence gap or PONG after resuming reads"
+        );
+        let packet = phone.frame();
+        if packet.channel == Channel::SpeakerDown {
+            if !caught_up {
+                audio += 1;
+                // The stall gate opens after a probe is unanswered for 400 ms, so up to
+                // ~47 frames (470 ms) may already sit in socket buffers. The phone's
+                // speaker jitter buffer trims any backlog above 60 ms on arrival.
+                assert!(audio <= 60, "{audio} stale frames before latest PONG");
+            }
+            gap |= packet.seq > last + 1;
+            last = packet.seq;
+        } else {
+            match ControlMessage::decode(&packet.payload).unwrap() {
+                ControlMessage::Ping { nonce } => phone.send(ControlMessage::Pong {
+                    nonce,
+                    echo_timestamp_us: packet.timestamp_us,
+                }),
+                ControlMessage::Pong { nonce: 20, .. } => caught_up = true,
+                _ => (),
+            }
+        }
+    }
+    let disabled = Instant::now();
+    phone.send(control(false));
+    phone.send(ControlMessage::Ping { nonce: 21 });
+    loop {
+        let packet = phone.frame();
+        if packet.channel == Channel::SpeakerDown {
+            assert!(disabled.elapsed() < Duration::from_millis(50));
+        } else if matches!(
+            ControlMessage::decode(&packet.payload).unwrap(),
+            ControlMessage::Pong { nonce: 21, .. }
+        ) {
+            break;
+        }
+    }
+    thread::sleep(Duration::from_millis(60));
+    phone.send(ControlMessage::Ping { nonce: 22 });
+    while !matches!(phone.read().1, ControlMessage::Pong { nonce: 22, .. }) {}
+    stop.store(true, Ordering::Relaxed);
+    drop(phone);
+    handle.join().unwrap();
 }
 
 fn start(goal: Option<u64>) -> (u16, Arc<AtomicBool>, thread::JoinHandle<u64>) {

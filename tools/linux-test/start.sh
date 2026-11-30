@@ -26,6 +26,7 @@ if [ "${1:-}" = --stress ]; then
 fi
 if [ "$#" -eq 0 ]; then
     cargo clippy -p pocketperiphd --all-targets -- -D warnings
+    cargo test -p pocketperiphd --lib clear_removes_buffered_marker -- --ignored
     set -- cargo test -p pocketperiphd --test pipewire
 elif [ "$1" = --phone ]; then
     cargo build -p pocketperiphd

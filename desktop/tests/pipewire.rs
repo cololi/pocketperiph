@@ -31,6 +31,94 @@ fn listed() -> bool {
 }
 
 struct Recorder(Child);
+
+#[test]
+fn capture_virtual_speaker() {
+    use pocketperiphd::audio::{pipewire_sink::PipeWireSpeaker, SpeakerSource};
+    use std::io::Write;
+    use std::process::Stdio;
+    if !Command::new("pw-cli")
+        .args(["info", "0"])
+        .output()
+        .is_ok_and(|r| r.status.success())
+    {
+        assert!(PipeWireSpeaker::new("Probe").is_err());
+        return;
+    }
+    let mut speaker = PipeWireSpeaker::new("PocketPeriph Speaker").unwrap();
+    let mut frame = [2.; FRAME_SAMPLES];
+    assert!(!speaker.read_frame(&mut frame).unwrap());
+    assert_eq!(frame, [2.; FRAME_SAMPLES]);
+    let play = |marker| {
+        thread::spawn(move || {
+            let mut player = Command::new("paplay")
+                .args([
+                    "--device",
+                    "pocketperiph_speaker",
+                    "--raw",
+                    "--rate",
+                    "48000",
+                    "--channels",
+                    "1",
+                    "--format",
+                    "s16le",
+                    "--latency-msec=30",
+                ])
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let samples: Vec<_> = (0..if marker { 24000 } else { 48000 })
+                .flat_map(|index| {
+                    let sample = if marker {
+                        30000
+                    } else {
+                        (12000. * (std::f64::consts::TAU * index as f64 / 48.).sin()) as i16
+                    };
+                    sample.to_le_bytes()
+                })
+                .collect();
+            player.stdin.take().unwrap().write_all(&samples).unwrap();
+            assert!(player.wait().unwrap().success());
+        })
+    };
+    let marker = play(true);
+    until(
+        "marker reaches speaker",
+        Instant::now() + Duration::from_secs(3),
+        || speaker.read_frame(&mut frame).unwrap() && frame.iter().any(|sample| *sample > 0.65),
+    );
+    marker.join().unwrap();
+    thread::sleep(Duration::from_millis(150));
+    let player = play(false);
+    let mut good = 0;
+    until(
+        "50 frames of captured 1 kHz",
+        Instant::now() + Duration::from_secs(4),
+        || {
+            if !speaker.read_frame(&mut frame).unwrap() {
+                return false;
+            }
+            assert!(
+                frame.iter().all(|sample| sample.abs() < 0.65),
+                "stale player data"
+            );
+            let (mut real, mut imag, mut energy) = (0., 0., 0.);
+            for (index, sample) in frame.iter().enumerate() {
+                let (sin, cos) = (std::f64::consts::TAU * index as f64 / 48.).sin_cos();
+                let sample = f64::from(*sample);
+                real += sample * cos;
+                imag += sample * sin;
+                energy += sample * sample;
+            }
+            if energy > 1. && 2. * (real * real + imag * imag) > 0.95 * 480. * energy {
+                good += 1;
+            }
+            good >= 50
+        },
+    );
+    player.join().unwrap();
+    speaker.close().unwrap();
+}
 impl Drop for Recorder {
     fn drop(&mut self) {
         let _ = self.0.kill();

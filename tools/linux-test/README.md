@@ -1,6 +1,6 @@
-# Test the Linux microphone from a Mac
+# Test Linux audio from a Mac
 
-Run `tools/linux-test/run.sh` for Linux Clippy and the live recording test, or append a command to run it inside the same unprivileged audio session. Docker mounts the checkout read-only; build output and the session disappear with the container.
+Run `tools/linux-test/run.sh` for Linux Clippy and the live microphone and speaker tests, or append a command to run it inside the same unprivileged audio session. The speaker test plays a marker followed by a 1 kHz tone into `pocketperiph_speaker` using `paplay`; it checks that capture contains the tone and not the previous player's audio. Docker mounts the checkout read-only; build output and the session disappear with the container. The default test does not publish any ports or require a phone.
 
 Use `tools/linux-test/run.sh --stress` to repeat the same checks with one busy CPU worker. The `Audio/Source/Virtual` node is a selectable microphone. A passive F32LE feed writes to its input. Only links **from** the microphone count as readers: neither that feed nor its stream state can keep the phone microphone enabled.
 

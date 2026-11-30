@@ -1,0 +1,7 @@
+# Speaker backpressure
+
+Each session has one writer for complete frames. USB and Noise use the same control-first queue. A 16 KiB TCP send buffer limits kernel buffering but cannot detect that the phone application stopped reading: TCP can still deliver into the phone's receive buffer. At 64 kbps, even 16 KiB represents about two seconds of payload, not 100 ms.
+
+While speaker output is enabled, the writer sends a uniquely numbered PING every 70 ms without waiting for the previous PONG or the session read timeout. A matching PONG confirms the phone has read through that probe and all earlier probes. The writer drops audio, not control traffic, while any unconfirmed probe is more than 400 ms old. Thus a steady 250 ms round trip does not interrupt playback. On a complete stall, audio already written to TCP before detection cannot be recalled. The writer need only retain the newest overdue probe plus those still within 400 ms. A phone-originated PING still gets a PONG but does not confirm a probe. Probe nonces are separate from the one-second heartbeat and do not count toward `--exit-after-pongs`.
+
+The writer also drops frames more than 60 ms past their scheduled tick and keeps at most six pending. A started frame always finishes before another starts. Disabling channel 2 stops production and clears pending audio; neither a slow reader nor a failed capture device closes the mic session.

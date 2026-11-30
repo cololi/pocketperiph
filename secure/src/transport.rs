@@ -1,4 +1,8 @@
 use std::io::{self, Cursor, Read, Write};
+use std::{
+    net::TcpStream,
+    sync::{Arc, Mutex},
+};
 pub const MAX_PLAINTEXT: usize = 65535 - 16;
 pub(crate) fn auth() -> io::Error {
     io::Error::new(
@@ -75,70 +79,145 @@ impl<T> SecureStream<T> {
         (self.socket, self.cipher)
     }
 }
+pub struct SecureReader {
+    socket: TcpStream,
+    cipher: Arc<Mutex<Cipher>>,
+    plain: Cursor<Vec<u8>>,
+    wire: Vec<u8>,
+}
+pub struct SecureWriter {
+    socket: TcpStream,
+    cipher: Arc<Mutex<Cipher>>,
+    outgoing: Vec<u8>,
+}
+impl SecureStream<TcpStream> {
+    pub fn try_split(self) -> io::Result<(SecureReader, SecureWriter)> {
+        let cipher = Arc::new(Mutex::new(self.cipher));
+        Ok((
+            SecureReader {
+                socket: self.socket.try_clone()?,
+                cipher: cipher.clone(),
+                plain: self.plain,
+                wire: self.wire,
+            },
+            SecureWriter {
+                socket: self.socket,
+                cipher,
+                outgoing: self.outgoing,
+            },
+        ))
+    }
+}
 impl<T: Read> Read for SecureStream<T> {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        if out.is_empty() {
-            return Ok(0);
+        read_plain(
+            &mut self.socket,
+            &mut self.plain,
+            &mut self.wire,
+            out,
+            |data| self.cipher.decrypt(data),
+        )
+    }
+}
+impl Read for SecureReader {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        read_plain(
+            &mut self.socket,
+            &mut self.plain,
+            &mut self.wire,
+            out,
+            |data| self.cipher.lock().unwrap().decrypt(data),
+        )
+    }
+}
+fn read_plain(
+    socket: &mut impl Read,
+    plain: &mut Cursor<Vec<u8>>,
+    wire: &mut Vec<u8>,
+    out: &mut [u8],
+    mut decrypt: impl FnMut(&[u8]) -> io::Result<Vec<u8>>,
+) -> io::Result<usize> {
+    if out.is_empty() {
+        return Ok(0);
+    }
+    loop {
+        let bytes = plain.read(out)?;
+        if bytes != 0 {
+            return Ok(bytes);
         }
-        loop {
-            let bytes = self.plain.read(out)?;
-            if bytes != 0 {
-                return Ok(bytes);
-            }
-            let needed = if self.wire.len() < 2 {
-                2
+        let needed = if wire.len() < 2 {
+            2
+        } else {
+            2 + u16::from_be_bytes([wire[0], wire[1]]) as usize
+        };
+        if wire.len() == needed {
+            *plain = Cursor::new(decrypt(&wire[2..])?);
+            wire.clear();
+            continue;
+        }
+        let mut buf = [0; 8192];
+        let cap = buf.len().min(needed - wire.len());
+        let count = socket.read(&mut buf[..cap])?;
+        if count == 0 {
+            return if wire.is_empty() {
+                Ok(0)
             } else {
-                2 + u16::from_be_bytes([self.wire[0], self.wire[1]]) as usize
+                Err(io::ErrorKind::UnexpectedEof.into())
             };
-            if self.wire.len() == needed {
-                self.plain = Cursor::new(self.cipher.decrypt(&self.wire[2..])?);
-                self.wire.clear();
-                continue;
-            }
-            let mut buf = [0; 8192];
-            let cap = buf.len().min(needed - self.wire.len());
-            let count = self.socket.read(&mut buf[..cap])?;
-            if count == 0 {
-                return if self.wire.is_empty() {
-                    Ok(0)
-                } else {
-                    Err(io::ErrorKind::UnexpectedEof.into())
-                };
-            }
-            self.wire.extend_from_slice(&buf[..count]);
         }
+        wire.extend_from_slice(&buf[..count]);
     }
 }
 impl<T: Write> Write for SecureStream<T> {
     fn write(&mut self, input: &[u8]) -> io::Result<usize> {
-        if input.is_empty() {
-            return Ok(0);
-        }
-        let size = input.len().min(MAX_PLAINTEXT - self.outgoing.len());
-        self.outgoing.extend_from_slice(&input[..size]);
-        let mut complete = 0;
-        while let Some((_, length)) = pocketperiph_proto::Frame::decode(&self.outgoing[complete..])
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
-        {
-            complete += length;
-        }
-        if complete != 0 {
-            write_record(
-                &mut self.socket,
-                &self.cipher.encrypt(&self.outgoing[..complete])?,
-            )?;
-            self.outgoing.drain(..complete);
-        }
-        Ok(size)
+        write_plain(&mut self.socket, &mut self.outgoing, input, |data| {
+            self.cipher.encrypt(data)
+        })
     }
     fn flush(&mut self) -> io::Result<()> {
-        if self.outgoing.is_empty() {
-            self.socket.flush()
-        } else {
-            Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "incomplete PocketPeriph frame",
-            ))
-        }
+        flush_plain(&mut self.socket, &self.outgoing)
+    }
+}
+impl Write for SecureWriter {
+    fn write(&mut self, input: &[u8]) -> io::Result<usize> {
+        write_plain(&mut self.socket, &mut self.outgoing, input, |data| {
+            self.cipher.lock().unwrap().encrypt(data)
+        })
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        flush_plain(&mut self.socket, &self.outgoing)
+    }
+}
+fn write_plain(
+    socket: &mut impl Write,
+    outgoing: &mut Vec<u8>,
+    input: &[u8],
+    mut encrypt: impl FnMut(&[u8]) -> io::Result<Vec<u8>>,
+) -> io::Result<usize> {
+    if input.is_empty() {
+        return Ok(0);
+    }
+    let size = input.len().min(MAX_PLAINTEXT - outgoing.len());
+    outgoing.extend_from_slice(&input[..size]);
+    let mut complete = 0;
+    while let Some((_, length)) = pocketperiph_proto::Frame::decode(&outgoing[complete..])
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
+    {
+        complete += length;
+    }
+    if complete != 0 {
+        write_record(socket, &encrypt(&outgoing[..complete])?)?;
+        outgoing.drain(..complete);
+    }
+    Ok(size)
+}
+fn flush_plain(socket: &mut impl Write, outgoing: &[u8]) -> io::Result<()> {
+    if outgoing.is_empty() {
+        socket.flush()
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "incomplete PocketPeriph frame",
+        ))
     }
 }

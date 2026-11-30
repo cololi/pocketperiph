@@ -1,16 +1,18 @@
 mod adb;
 pub mod audio;
 mod mic;
+mod speaker;
 #[path = "audio/wav.rs"]
 mod wav;
 pub mod wifi;
+mod writer;
 
 use pocketperiph_proto::{
     ByeReason, Channel, ControlMessage, Frame, FrameDecoder, HelloStatus, Role, MAX_NAME_LEN,
     PROTOCOL_VERSION,
 };
 use std::{
-    io::{self, Read, Write},
+    io::{self, Read},
     net::{Ipv4Addr, Shutdown, TcpListener, TcpStream},
     path::PathBuf,
     sync::{
@@ -23,6 +25,7 @@ use std::{
 
 const POLL: Duration = Duration::from_millis(25);
 const PING_PERIOD: Duration = Duration::from_secs(1);
+const SPEAKER_PROBE_BIT: u64 = 1 << 63;
 const IDLE: Duration = Duration::from_secs(5);
 
 pub struct Server {
@@ -33,6 +36,7 @@ pub struct Server {
     adb: Option<PathBuf>,
     exit_after_pongs: Option<u64>,
     mic: Option<mic::Mic>,
+    speaker: Option<speaker::Source>,
 }
 
 impl Server {
@@ -53,11 +57,17 @@ impl Server {
             adb,
             exit_after_pongs,
             mic: None,
+            speaker: None,
         })
     }
 
     pub fn port(&self) -> io::Result<u16> {
         Ok(self.listener.local_addr()?.port())
+    }
+
+    pub fn with_speaker_source(mut self, spec: Option<&str>) -> io::Result<Self> {
+        self.speaker = speaker::open(spec)?;
+        Ok(self)
     }
 
     pub fn with_wifi(mut self, wifi: Option<wifi::Wifi>) -> Self {
@@ -261,11 +271,13 @@ enum Progress {
 }
 
 struct Session {
-    socket: Socket,
+    tcp: TcpStream,
+    writer: Arc<writer::Writer>,
+    speaker: Option<speaker::Sender>,
+    socket: Box<dyn Read + Send>,
     name: Option<String>,
     peer: Option<wifi::Peer>,
     decoder: FrameDecoder,
-    control_seq: u32,
     pongs: u64,
     last_frame: Instant,
     next_ping: Option<Instant>,
@@ -285,33 +297,10 @@ impl Socket {
         }
     }
 }
-impl Read for Socket {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        match self {
-            Self::Usb(socket) => socket.read(buf),
-            Self::Wifi(socket) => socket.read(buf),
-        }
-    }
-}
-impl Write for Socket {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match self {
-            Self::Usb(socket) => socket.write(buf),
-            Self::Wifi(socket) => socket.write(buf),
-        }
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        match self {
-            Self::Usb(socket) => socket.flush(),
-            Self::Wifi(socket) => socket.flush(),
-        }
-    }
-}
-
 impl Session {
     fn usb_name(&self) -> io::Result<Option<String>> {
         let mut bytes = [0; 4112];
-        let size = match self.socket.tcp().peek(&mut bytes) {
+        let size = match self.tcp.peek(&mut bytes) {
             Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
             Ok(size) => size,
             Err(error)
@@ -342,13 +331,25 @@ impl Session {
     fn new(socket: Socket, peer: Option<wifi::Peer>) -> io::Result<Self> {
         socket.tcp().set_nonblocking(false)?;
         socket.tcp().set_read_timeout(Some(POLL))?;
-        socket.tcp().set_write_timeout(Some(PING_PERIOD))?;
+        socket.tcp().set_write_timeout(None)?;
+        socket.tcp().set_nodelay(true)?;
+        socket2::SockRef::from(socket.tcp()).set_send_buffer_size(16 * 1024)?;
+        let tcp = socket.tcp().try_clone()?;
+        let (socket, output): (Box<dyn Read + Send>, Box<dyn io::Write + Send>) = match socket {
+            Socket::Usb(socket) => (Box::new(socket.try_clone()?), Box::new(socket)),
+            Socket::Wifi(stream) => {
+                let (reader, writer) = stream.try_split()?;
+                (Box::new(reader), Box::new(writer))
+            }
+        };
         Ok(Self {
+            writer: Arc::new(writer::Writer::new(output, tcp.try_clone()?)),
+            tcp,
+            speaker: None,
             socket,
             peer,
             name: None,
             decoder: FrameDecoder::new(),
-            control_seq: 0,
             pongs: 0,
             last_frame: Instant::now(),
             next_ping: None,
@@ -358,18 +359,7 @@ impl Session {
     }
 
     fn send(&mut self, server: &Server, message: ControlMessage) -> io::Result<()> {
-        let invalid = |error| io::Error::new(io::ErrorKind::InvalidData, format!("{error:?}"));
-        let bytes = Frame {
-            channel: Channel::Control,
-            seq: self.control_seq,
-            timestamp_us: server.timestamp(),
-            payload: message.encode().map_err(invalid)?,
-        }
-        .encode()
-        .map_err(invalid)?;
-        self.socket.write_all(&bytes)?;
-        self.control_seq = self.control_seq.wrapping_add(1);
-        Ok(())
+        self.writer.control(server.timestamp(), message)
     }
 
     fn ack(&mut self, server: &Server, status: HelloStatus) -> io::Result<()> {
@@ -385,17 +375,19 @@ impl Session {
     }
 
     fn bye(&mut self, server: &Server, reason: ByeReason) {
+        self.stop_speaker("session closing");
         if let Err(error) = self.send(server, ControlMessage::Bye { reason }) {
             log::debug!("BYE failed: {error}");
         }
     }
 
     fn close<'scope>(mut self, drains: &'scope thread::Scope<'scope, '_>) {
-        if self.socket.tcp().shutdown(Shutdown::Write).is_err() {
-            return;
-        }
-        let deadline = Instant::now() + Duration::from_millis(250);
+        self.stop_speaker("disconnect");
+        self.writer.finish();
         drains.spawn(move || {
+            let deadline = Instant::now() + Duration::from_millis(250);
+            self.writer.wait_until(deadline);
+            let _ = self.tcp.shutdown(Shutdown::Write);
             let mut buffer = [0; 4096];
             while Instant::now() < deadline {
                 match self.socket.read(&mut buffer) {
@@ -436,6 +428,14 @@ impl Session {
             }
         }
         Ok(())
+    }
+
+    fn stop_speaker(&mut self, reason: &str) {
+        if let Some(sender) = self.speaker.take() {
+            drop(sender);
+            self.writer.clear();
+            log::info!("speaker stream off reason={reason}");
+        }
     }
 
     fn step(&mut self, server: &Server) -> io::Result<Progress> {
@@ -526,6 +526,40 @@ impl Session {
                         return Ok(Progress::Goal);
                     }
                 }
+                ControlMessage::StreamControl {
+                    channel: Channel::SpeakerDown,
+                    enable,
+                } if self.next_ping.is_some() => {
+                    if !enable {
+                        self.stop_speaker("disabled");
+                    } else if let (None, Some(source)) = (&self.speaker, &server.speaker) {
+                        let encoder = match speaker::encoder() {
+                            Ok(encoder) => encoder,
+                            Err(error) => {
+                                log::warn!("speaker error=encoder: {error}");
+                                continue;
+                            }
+                        };
+                        self.send(
+                            server,
+                            ControlMessage::StreamConfig {
+                                channel: Channel::SpeakerDown,
+                                codec: pocketperiph_proto::Codec::Opus,
+                                sample_rate: audio::SAMPLE_RATE,
+                                channels: 1,
+                                frame_us: 10000,
+                            },
+                        )?;
+                        self.writer.enable_probes(server.start);
+                        self.speaker = Some(speaker::Sender::start(
+                            source.clone(),
+                            self.writer.clone(),
+                            server.start,
+                            encoder,
+                        ));
+                        log::info!("speaker stream on");
+                    }
+                }
                 ControlMessage::StreamConfig {
                     channel: Channel::MicUp,
                     codec,
@@ -561,6 +595,9 @@ impl Session {
                         echo_timestamp_us: frame.timestamp_us,
                     },
                 )?,
+                ControlMessage::Pong { nonce, .. } if nonce & SPEAKER_PROBE_BIT != 0 => {
+                    self.writer.confirm_probe(nonce);
+                }
                 ControlMessage::Pong {
                     echo_timestamp_us, ..
                 } if self.next_ping.is_some() => {

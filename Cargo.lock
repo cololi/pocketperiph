@@ -261,6 +261,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossbeam-queue"
+version = "0.3.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "03e8bd762f7479489c70ed6c768ddca99d7296857de437a68dcb2a94365b3fae"
+dependencies = [
+ "crossbeam-utils",
+]
+
+[[package]]
+name = "crossbeam-utils"
+version = "0.8.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
+
+[[package]]
 name = "crypto-common"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -504,6 +519,12 @@ dependencies = [
  "libc",
  "windows-link",
 ]
+
+[[package]]
+name = "hound"
+version = "3.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "62adaabb884c94955b19907d60019f4e145d091c75345379e70d1ee696f7854f"
 
 [[package]]
 name = "if-addrs"
@@ -829,9 +850,11 @@ name = "pocketperiphd"
 version = "0.0.1"
 dependencies = [
  "clap",
+ "crossbeam-queue",
  "ctrlc",
  "env_logger",
  "hostname",
+ "hound",
  "if-addrs",
  "log",
  "mdns-sd",
@@ -840,6 +863,7 @@ dependencies = [
  "pocketperiph-proto",
  "pocketperiph-secure",
  "serde_json",
+ "socket2",
  "subtle",
  "tempfile",
 ]
