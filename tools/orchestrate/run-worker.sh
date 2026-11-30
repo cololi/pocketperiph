@@ -16,4 +16,4 @@ exec codex exec \
   --add-dir "$HOME/.gradle" --add-dir "$HOME/.cargo" --add-dir "$HOME/.android" ${extra_dirs[@]+"${extra_dirs[@]}"} \
   --skip-git-repo-check \
   -o "$logdir/$name.final.md" \
-  "$prompt" >"$logdir/$name.log" 2>&1
+  "$prompt" </dev/null >"$logdir/$name.log" 2>&1
