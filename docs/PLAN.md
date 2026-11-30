@@ -32,8 +32,8 @@ Turn an idle Android phone into a microphone and speaker for Windows, macOS and 
 | 002 android-skeleton | `task/002-android-skeleton` | — | merged |
 | 003 desktop-daemon | `task/003-desktop-daemon` | 001 merged | merged |
 | CI workflow | lead | — | green (run 46380734705) |
-| USB smoke test on a real phone | lead | 002, 003 | passed on branch builds; main rerun found autostart bug -> 004 |
-| 004 android-headless-start | `task/004-android-headless-start` | — | in review; device test blocked on phone setting |
+| USB smoke test on a real phone | lead | 002, 003, 004 | passed |
+| 004 android-headless-start | `task/004-android-headless-start` | — | merged |
 
 ## Decisions log
 
@@ -46,6 +46,8 @@ Turn an idle Android phone into a microphone and speaker for Windows, macOS and 
 ## Log
 
 (newest first)
+
+- 2026-11-30: M0 done. Owner approved lifting the battery restriction (`cmd appops set dev.pocketperiph RUN_ANY_IN_BACKGROUND allow`). Device test of 004 with screen off, app force-stopped and the stale permission dialog on top: headless start connects, duplicate start keeps one connection, stop/start reconnects; ping RTT 7-9 ms over USB; phone receives BYE on close; desktop name shows as macOS ComputerName. 004 merged.
 
 - 2026-11-30: Smoke test on main failed on the Xiaomi: MIUI's POST_NOTIFICATIONS dialog (separate process) stays on top of our task after force-stop, so `am start --ez autostart true` is delivered to the dialog and MainActivity never runs. Task 004: shell-only headless start (ConnectionService exported, guarded by android.permission.DUMP) and no permission prompt on autostart launches.
 - 2026-11-30: 004 device test blocked: MIUI set appop RUN_ANY_IN_BACKGROUND=ignore (battery restricted) on the app, so even the adb shell gets "Background start not allowed". Waiting for the owner's OK to change this phone setting. Must go in SETUP docs for docked use (criterion 8): battery saver "No restrictions" and MIUI Autostart on.
