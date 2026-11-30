@@ -7,6 +7,12 @@ use pocketperiphd::Server;
 #[derive(Parser)]
 #[command(version, about = "PocketPeriph desktop daemon")]
 struct Args {
+    #[command(subcommand)]
+    command: Option<Command>,
+    #[arg(long, default_value_t = 47810)]
+    wifi_port: u16,
+    #[arg(long)]
+    no_wifi: bool,
     #[arg(long, default_value_t = DEFAULT_USB_PORT)]
     port: u16,
     #[arg(long)]
@@ -21,6 +27,13 @@ struct Args {
     mic_sink: Option<String>,
     #[arg(long)]
     exit_after_mic_seconds: Option<u64>,
+}
+
+#[derive(clap::Subcommand)]
+enum Command {
+    Pair,
+    Paired,
+    Unpair { phone: String },
 }
 
 fn default_name() -> std::io::Result<String> {
@@ -46,6 +59,15 @@ fn default_name() -> std::io::Result<String> {
 fn main() -> Result<(), Box<dyn Error>> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let args = Args::parse();
+    if let Some(command) = args.command {
+        use pocketperiphd::wifi;
+        match command {
+            Command::Pair => wifi::command("pair", ""),
+            Command::Paired => wifi::command("paired", ""),
+            Command::Unpair { phone } => wifi::command("unpair", &phone),
+        }?;
+        return Ok(());
+    }
     let name = match args.name {
         Some(name) => name,
         None => default_name()?,
@@ -56,7 +78,12 @@ fn main() -> Result<(), Box<dyn Error>> {
             .unwrap_or_else(|| "adb".into())
     });
     let shutdown = Arc::default();
-    let server = Server::bind(args.port, name, adb, args.exit_after_pongs)?;
+    let wifi = if args.no_wifi {
+        None
+    } else {
+        Some(pocketperiphd::wifi::Wifi::bind(args.wifi_port, &name)?)
+    };
+    let server = Server::bind(args.port, name, adb, args.exit_after_pongs)?.with_wifi(wifi);
     let server = match args.mic_sink {
         Some(spec) => server.with_mic_sink(&spec, args.exit_after_mic_seconds)?,
         None => server.with_default_mic_sink(args.exit_after_mic_seconds)?,

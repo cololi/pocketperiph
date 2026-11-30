@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["proto", "desktop"]
+members = ["proto", "desktop", "secure"]
 
 [workspace.package]
 edition = "2021"

@@ -1,0 +1,11 @@
+# PocketPeriph secure transport
+
+Run `pocketperiphd` to enable USB and Wi-Fi, then `pocketperiphd pair` in a second terminal. Enter its six-digit code on the phone; the command prints the phone’s name after the desktop accepts HELLO. Use `paired` to see names and IDs, and `unpair <name|id>` to revoke future reconnects. Use `--wifi-port` to override 47810 or `--no-wifi` for USB only. The local CLI reads a private, per-daemon control credential from the platform config directory; it does not need access to the Wi-Fi socket.
+
+**Rust phone:** `pair(socket, identity, digits)` returns a `Provisional`, not a trusted peer. Send an encoded HELLO with `send_hello`, then call `confirm`; only its success returns the desktop static key, desktop name and established stream. Additional frames packed after HELLO_ACK are preserved. Persist the key at this point. `reconnect` needs that pinned key. On the desktop, consume the preface, call the corresponding `accept_*`, then persist the pairing only if the first frame is a valid phone HELLO and the session is admitted. Set socket timeouts and discard the session on fatal I/O or authentication errors.
+
+**Android:** build with NDK 28.2 and the Rust targets `aarch64-linux-android`, `armv7-linux-androideabi`, and `x86_64-linux-android`. `SecureNative.generate()` yields a 32-byte secret to wrap with Android Keystore (never store it plaintext). `SecureSession.pair` takes the socket streams, secret, code and encoded HELLO. Its `Paired.firstPlaintext` includes the verified ACK and any additional frames; feed it once to the normal frame decoder. Persist `desktopKey` only after this call returns. `SecureSession.reconnect` completes IK, after which the caller sends HELLO normally. The caller owns socket lifetime, deadlines and ordered record I/O. Use `Wire.read` / `Wire.write` around `decrypt` / `encrypt`; batch complete frames into at most 65,519 plaintext bytes per record. Close the native session explicitly with `close()` or `use`.
+
+USB HELLO contains no static key: USB preference compares the name of the phone on the adb-authenticated USB connection with the active Wi-Fi HELLO name. Two phones reporting identical names cannot be distinguished on USB without changing the protocol.
+
+See `DEPENDENCIES.md` for the complete lockfile additions, including target-specific dependencies and licenses.

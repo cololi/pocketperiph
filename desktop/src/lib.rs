@@ -3,6 +3,7 @@ pub mod audio;
 mod mic;
 #[path = "audio/wav.rs"]
 mod wav;
+pub mod wifi;
 
 use pocketperiph_proto::{
     ByeReason, Channel, ControlMessage, Frame, FrameDecoder, HelloStatus, Role, MAX_NAME_LEN,
@@ -25,6 +26,7 @@ const PING_PERIOD: Duration = Duration::from_secs(1);
 const IDLE: Duration = Duration::from_secs(5);
 
 pub struct Server {
+    wifi: Option<wifi::Wifi>,
     listener: TcpListener,
     start: Instant,
     name: String,
@@ -44,6 +46,7 @@ impl Server {
         listener.set_nonblocking(true)?;
         name.truncate(name.floor_char_boundary(MAX_NAME_LEN));
         Ok(Self {
+            wifi: None,
             listener,
             start: Instant::now(),
             name,
@@ -55,6 +58,11 @@ impl Server {
 
     pub fn port(&self) -> io::Result<u16> {
         Ok(self.listener.local_addr()?.port())
+    }
+
+    pub fn with_wifi(mut self, wifi: Option<wifi::Wifi>) -> Self {
+        self.wifi = wifi;
+        self
     }
 
     pub fn with_mic_sink(mut self, spec: &str, seconds: Option<u64>) -> io::Result<Self> {
@@ -114,6 +122,7 @@ impl Server {
             thread::spawn(move || adb::watch(path, port, receiver));
         }
         let mut active: Option<Session> = None;
+        let mut usb_probe: Option<Session> = None;
         let result = thread::scope(|drains| loop {
             let mut mic_goal = false;
             if self.mic.as_ref().is_some_and(mic::Mic::finished) {
@@ -161,8 +170,52 @@ impl Server {
                     }
                 }
             }
+            if let Some(mut probe) = usb_probe.take() {
+                match active.as_ref() {
+                    None => active = Some(probe),
+                    Some(old) => match probe.usb_name() {
+                        Ok(Some(name))
+                            if old.peer.is_some() && old.name.as_ref() == Some(&name) =>
+                        {
+                            if let Some(mut old) = active.take() {
+                                old.bye(&self, ByeReason::Shutdown);
+                                old.close(drains);
+                            }
+                            if let Some(mic) = &self.mic {
+                                mic.configure(false);
+                            }
+                            active = Some(probe);
+                        }
+                        Ok(None) if probe.last_frame.elapsed() < IDLE => usb_probe = Some(probe),
+                        _ => {
+                            let _ = probe.ack(&self, HelloStatus::Busy);
+                            probe.close(drains);
+                        }
+                    },
+                }
+            }
+            if let Some((socket, peer)) = self
+                .wifi
+                .as_ref()
+                .and_then(|wifi| wifi.incoming.try_recv().ok())
+            {
+                if let Ok(mut session) = Session::new(Socket::Wifi(Box::new(socket)), Some(peer)) {
+                    if active.is_some() {
+                        let _ = session.ack(&self, HelloStatus::Busy);
+                        session.close(drains);
+                    } else {
+                        active = Some(session);
+                    }
+                }
+            }
             match self.listener.accept() {
-                Ok((socket, _)) => match Session::new(socket) {
+                Ok((socket, _)) => match Session::new(Socket::Usb(socket), None) {
+                    Ok(session)
+                        if active.as_ref().is_some_and(|old| old.peer.is_some())
+                            && usb_probe.is_none() =>
+                    {
+                        usb_probe = Some(session)
+                    }
                     Ok(mut other) if active.is_some() => {
                         if let Err(error) = other.ack(&self, HelloStatus::Busy) {
                             log::debug!("busy reply failed: {error}");
@@ -208,7 +261,9 @@ enum Progress {
 }
 
 struct Session {
-    socket: TcpStream,
+    socket: Socket,
+    name: Option<String>,
+    peer: Option<wifi::Peer>,
     decoder: FrameDecoder,
     control_seq: u32,
     pongs: u64,
@@ -218,13 +273,80 @@ struct Session {
     mic_requested: bool,
 }
 
+enum Socket {
+    Usb(TcpStream),
+    Wifi(Box<pocketperiph_secure::SecureStream<TcpStream>>),
+}
+impl Socket {
+    fn tcp(&self) -> &TcpStream {
+        match self {
+            Self::Usb(socket) => socket,
+            Self::Wifi(stream) => stream.socket(),
+        }
+    }
+}
+impl Read for Socket {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Usb(socket) => socket.read(buf),
+            Self::Wifi(socket) => socket.read(buf),
+        }
+    }
+}
+impl Write for Socket {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Usb(socket) => socket.write(buf),
+            Self::Wifi(socket) => socket.write(buf),
+        }
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Usb(socket) => socket.flush(),
+            Self::Wifi(socket) => socket.flush(),
+        }
+    }
+}
+
 impl Session {
-    fn new(socket: TcpStream) -> io::Result<Self> {
-        socket.set_nonblocking(false)?;
-        socket.set_read_timeout(Some(POLL))?;
-        socket.set_write_timeout(Some(PING_PERIOD))?;
+    fn usb_name(&self) -> io::Result<Option<String>> {
+        let mut bytes = [0; 4112];
+        let size = match self.socket.tcp().peek(&mut bytes) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(size) => size,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                return Ok(None)
+            }
+            Err(error) => return Err(error),
+        };
+        let Some((frame, _)) = Frame::decode(&bytes[..size]).map_err(io::Error::other)? else {
+            return Ok(None);
+        };
+        if frame.channel == Channel::Control {
+            if let Ok(ControlMessage::Hello {
+                name,
+                role: Role::Phone,
+                proto_version: PROTOCOL_VERSION,
+            }) = ControlMessage::decode(&frame.payload)
+            {
+                return Ok(Some(name));
+            }
+        }
+        Err(io::Error::other("expected USB HELLO"))
+    }
+    fn new(socket: Socket, peer: Option<wifi::Peer>) -> io::Result<Self> {
+        socket.tcp().set_nonblocking(false)?;
+        socket.tcp().set_read_timeout(Some(POLL))?;
+        socket.tcp().set_write_timeout(Some(PING_PERIOD))?;
         Ok(Self {
             socket,
+            peer,
+            name: None,
             decoder: FrameDecoder::new(),
             control_seq: 0,
             pongs: 0,
@@ -269,7 +391,7 @@ impl Session {
     }
 
     fn close<'scope>(mut self, drains: &'scope thread::Scope<'scope, '_>) {
-        if self.socket.shutdown(Shutdown::Write).is_err() {
+        if self.socket.tcp().shutdown(Shutdown::Write).is_err() {
             return;
         }
         let deadline = Instant::now() + Duration::from_millis(250);
@@ -354,6 +476,19 @@ impl Session {
         }
         let invalid = |error| io::Error::new(io::ErrorKind::InvalidData, error);
         while let Some(frame) = self.decoder.next_frame().map_err(invalid)? {
+            if self.peer.is_some()
+                && self.name.is_none()
+                && !(frame.channel == Channel::Control
+                    && matches!(
+                        ControlMessage::decode(&frame.payload),
+                        Ok(ControlMessage::Hello { .. })
+                    ))
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "expected Wi-Fi HELLO",
+                ));
+            }
             self.last_frame = Instant::now();
             if frame.channel != Channel::Control {
                 if frame.channel == Channel::MicUp && self.mic_requested {
@@ -379,6 +514,10 @@ impl Session {
                             "expected phone role",
                         ));
                     }
+                    if let Some(peer) = &self.peer {
+                        peer.hello(&name)?;
+                    }
+                    self.name = Some(name.clone());
                     self.ack(server, HelloStatus::Ok)?;
                     self.next_ping = Some(Instant::now() + PING_PERIOD);
                     self.update_mic(server)?;

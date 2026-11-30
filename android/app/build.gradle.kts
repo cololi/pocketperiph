@@ -33,6 +33,20 @@ tasks.configureEach {
     }
 }
 
+val secureLibs = layout.buildDirectory.dir("generated/secure/jniLibs")
+val buildSecure by tasks.registering(Exec::class) {
+    val root = rootProject.file("..")
+    inputs.files(fileTree(root.resolve("secure/src")), fileTree(root.resolve("proto/src")),
+        root.resolve("Cargo.toml"), root.resolve("Cargo.lock"), root.resolve("proto/Cargo.toml"),
+        root.resolve("secure/Cargo.toml"), root.resolve("secure/build-android.sh"))
+    inputs.property("ndkVersion", android.ndkVersion.orEmpty())
+    outputs.dir(secureLibs)
+    commandLine("sh", root.resolve("secure/build-android.sh"), androidComponents.sdkComponents.sdkDirectory.get().asFile.resolve("ndk/${android.ndkVersion}"), secureLibs.get().asFile)
+}
+android.sourceSets["main"].jniLibs.srcDir(secureLibs.get().asFile)
+android.sourceSets["test"].kotlin.srcDir(rootProject.file("../secure/tests/kotlin"))
+tasks.named("preBuild") { dependsOn(buildSecure) }
+
 val vectors = rootProject.file("../proto/vectors.json")
 tasks.withType<Test>().configureEach {
     useTestNG()
