@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22.1)
-project(pocketperiph_opus LANGUAGES C)
+project(pocketperiph_opus LANGUAGES C CXX)
 include(FetchContent)
 FetchContent_Declare(opus
     URL https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz
@@ -8,3 +8,14 @@ FetchContent_MakeAvailable(opus)
 target_compile_options(opus PRIVATE $<$<CONFIG:Debug>:-O2>)
 add_library(pocketperiph_opus SHARED encoder.c)
 target_link_libraries(pocketperiph_opus PRIVATE Opus::opus)
+
+set(aec_prefix "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../aec/out/android/${ANDROID_ABI}")
+add_library(webrtc_apm STATIC IMPORTED)
+set_target_properties(webrtc_apm PROPERTIES IMPORTED_LOCATION "${aec_prefix}/lib/libwebrtc-audio-processing-2.a")
+add_library(pocketperiph_aec SHARED aec_jni.cpp)
+target_compile_features(pocketperiph_aec PRIVATE cxx_std_17)
+target_compile_options(pocketperiph_aec PRIVATE -fvisibility=hidden -O2)
+target_compile_definitions(pocketperiph_aec PRIVATE WEBRTC_POSIX WEBRTC_ANDROID WEBRTC_LINUX)
+target_include_directories(pocketperiph_aec PRIVATE "${aec_prefix}/include" "${aec_prefix}/include/webrtc-audio-processing-2")
+target_link_options(pocketperiph_aec PRIVATE -Wl,-z,max-page-size=16384 -Wl,--exclude-libs,ALL)
+target_link_libraries(pocketperiph_aec PRIVATE webrtc_apm log)

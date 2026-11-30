@@ -15,10 +15,21 @@ android {
         versionCode = 1
         versionName = "0.1"
         ndk.abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        externalNativeBuild.cmake.arguments += "-DANDROID_STL=c++_static"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+val buildAec by tasks.registering(Exec::class) {
+    commandLine(rootProject.file("../aec/build-android.sh"))
+    environment("ANDROID_HOME", androidComponents.sdkComponents.sdkDirectory.get().asFile.absolutePath)
+}
+tasks.configureEach {
+    if (name.startsWith("configureCMake") || name.startsWith("buildCMake")) {
+        dependsOn(buildAec)
     }
 }
 
