@@ -40,10 +40,11 @@ Turn an idle Android phone into a microphone and speaker for Windows, macOS and 
 | Task | Branch | Depends on | Status |
 | --- | --- | --- | --- |
 | STREAM_CONTROL in protocol, MicSink interface | lead | — | done |
-| 005 android-mic | `task/005-android-mic` | — | in progress |
-| 006 desktop-mic-pipeline | `task/006-desktop-mic-pipeline` | — | in progress |
-| 007 desktop-pipewire-source | `task/007-desktop-pipewire-source` | — | in progress |
-| CI: libpipewire on Linux runner | lead | 007 | todo |
+| 005 android-mic | `task/005-android-mic` | — | merged |
+| 006 desktop-mic-pipeline | `task/006-desktop-mic-pipeline` | — | merged |
+| 007 desktop-pipewire-source | `task/007-desktop-pipewire-source` | — | merged |
+| 012 android-mic-fgs-early | `task/012-android-mic-fgs-early` | — | in progress |
+| CI: libpipewire on Linux runner + container test job | lead | 007 | done |
 | Real phone -> PipeWire source in a Linux container (OrbStack) | lead | 005-007 | todo |
 | Real call app on a Linux desktop | owner | all | todo (needs a Linux machine) |
 
@@ -53,8 +54,8 @@ Turn an idle Android phone into a microphone and speaker for Windows, macOS and 
 | --- | --- | --- | --- |
 | AEC_MODE / AEC_STATS protocol, SpeakerSource + EchoCanceller interfaces | lead | — | done |
 | 008 aec-native (WebRTC APM for Android + host ERLE test) | `task/008-aec-native` | — | in progress |
-| 009 android-speaker-aec | `task/009-android-speaker-aec` | — | in progress |
-| 010 desktop-speaker (PipeWire sink + test sources, sender) | `task/010-desktop-speaker` | 007 merged | todo |
+| 009 android-speaker-aec | `task/009-android-speaker-aec` | — | merged |
+| 010 desktop-speaker (PipeWire sink + test sources, sender) | `task/010-desktop-speaker` | 007 merged | in progress |
 | 011 ERLE harness in tools/latency + on-device measurement | `task/011-erle-harness` | 008-010 | todo |
 
 ## Risks
@@ -81,6 +82,10 @@ Turn an idle Android phone into a microphone and speaker for Windows, macOS and 
 ## Log
 
 (newest first)
+
+- 2026-11-30: Phone -> Linux PipeWire test (OrbStack container): phone connects to the daemon in Linux, but the mic is refused: Android 15 rejects promoting the FGS to type microphone when the desktop enables it seconds after the service started (`requires ... eligible state`). Earlier success was inside the short exemption window after the adb start. Task 012: take the microphone FGS type at service start and keep it; STREAM_CONTROL only starts/stops AudioRecord. (Review of 005 had raised this; its verifier set it aside because the brief prescribed late promotion. The brief was wrong.)
+- 2026-11-30: MIUI re-applies its battery restriction (RUN_ANY_IN_BACKGROUND=ignore) after an app update. Re-set via appops and added the app to the doze whitelist (`cmd deviceidle whitelist +dev.pocketperiph`). M5 needs an in-app flow that sends the user to battery settings ("No restrictions") and MIUI Autostart.
+- 2026-11-30: 007 merged after review (6 of 11 findings confirmed and fixed: consumer detection via links from the mic, stale-audio flush, fatal startup errors, stronger audio assertions). 009 merged after review (3 minor fixes). Worker-reported: 008 host ERLE 46.5 dB; review fixes in progress.
 
 - 2026-11-30: Owner approved `pm grant dev.pocketperiph android.permission.RECORD_AUDIO` (appop RECORD_AUDIO=foreground). First real-audio test (pre-review builds of 005 + 006, WAV sink on the Mac): screen off, service started from adb shell, mic promoted to FGS type microphone without error; 10 s of room audio at about -34 dBFS, no OS-silenced zeros; 995 packets, 0 lost, 0 late, buffer 40 ms. Recording deleted after analysis. Risk on while-in-use is answered for shell starts on this phone; boot start is still open (M5).
 
