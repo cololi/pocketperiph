@@ -67,6 +67,7 @@ Turn an idle Android phone into a microphone and speaker for Windows, macOS and 
 | 015 android Wi-Fi: NSD discovery, pairing UI, USB/Wi-Fi switching | `task/015-android-wifi` | 014 | merged; device test pending |
 | 018 Wi-Fi audio: low-latency Wi-Fi lock, adaptive jitter buffer | `task/018-wifi-audio-jitter` | 015 | done |
 | 019 macOS + Windows device backends (cpal: BlackHole, VB-CABLE, WASAPI loopback) | `task/019-desktop-device-backends` | — | merged; BlackHole/VB-CABLE untested on real virtual devices |
+| 020 capture source per AEC mode, latency breakdown + reduction | `task/020-capture-source-and-latency` | 011 | in progress |
 | 017 desktop Wi-Fi security hardening (S1-S7 in SECURITY-TODO.md) | `task/017-wifi-hardening` | 014 | deferred by owner |
 
 ## Risks
@@ -98,6 +99,8 @@ Turn an idle Android phone into a microphone and speaker for Windows, macOS and 
 
 (newest first)
 
+- 2026-11-30: 10 min Wi-Fi soak (screen off, latest main): mic 61056 frames 0 lost, speaker 0 dropped on desktop / 8 lost on phone, RTT max 27.9 ms; Mac->phone ping 3000/3000, max 147 ms, no stall. The ~2 s stalls of the 30 min run did not recur (not conclusive).
+- 2026-11-30: First measure-aec on device (USB, Mac): mode-0 echo found ~530 ms after send, correlation 0.17-0.22; capture always VOICE_COMMUNICATION (vendor AEC/NS even in mode 0, WebRTC stacked on vendor AEC in modes 1/3). Loop latency far above the criterion-5 budget -> task 020.
 - 2026-11-30: Owner: pause Windows and Linux testing, make macOS pass first. CI keeps running the Windows Rust job and the Linux PipeWire container job but they are non-blocking. Windows: cpal WASAPI crash (COM enumerator bound to the first thread) fixed in code by running all cpal calls on one audio thread; verification on Windows CI parked on branch diag/windows-audio.
 - 2026-11-30: 30 min Wi-Fi soak (screen off, 018 round-1 build): connection never dropped, 180480 frames, RTT median 7.1 / p95 10.1 / p99 18.2 ms, but two ~2 s network stalls (RTT 2.1 s and 2.7 s) cost 560 frames (0.31%). Mac is wired (en0 Ethernet), so the stall is on the phone/Wi-Fi side; under investigation.
 - 2026-11-30: M3 device test (Xiaomi on home Wi-Fi, desktop daemon on the Mac). Pairing with the 6-digit code works after fixing mDNS (desktop advertised loopback/link-local/OrbStack bridge addresses; phone picked an unreachable one). Wi-Fi auto-connect after service start 1.24-1.40 s (3 runs). Wi-Fi off 5 s then on: reconnected 4.55 s after enabling (Wi-Fi association included; 0.8 s from rediscovery). Wi-Fi -> USB (adb reverse appears) 0.65 s, mic gap ~110 ms. USB unplug (adb reconnect) -> Wi-Fi 1.50 s. Wi-Fi quality: RTT median 5 ms, p95 105 ms, max 146 ms; fixed 40 ms jitter buffer conceals ~12 % of mic frames -> task 018. USB mic: 0 lost.
