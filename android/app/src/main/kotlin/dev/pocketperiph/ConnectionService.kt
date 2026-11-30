@@ -33,10 +33,12 @@ class ConnectionService : Service() {
     private var destroyed = false
     private val mic = MicStreamer(::AndroidPcmSource, ::OpusEncoder,
         { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }, { Log.i("PocketPeriph", it) }, ::ensureCaptureAllowed)
-    private val link = Connection("127.0.0.1", 47800, Build.MODEL, mic) { Log.i("PocketPeriph", it) }
+    private val wifi by lazy { dev.pocketperiph.wifi.WifiRuntime.get(this) }
+    private val link by lazy { Connection("127.0.0.1", 47800, Build.MODEL, mic, wifi = wifi) { Log.i("PocketPeriph", it) } }
 
     override fun onCreate() {
         super.onCreate()
+        wifi.discovery.acquire()
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(CHANNEL, getString(R.string.channel), NotificationManager.IMPORTANCE_LOW))
         scope.launch {
@@ -78,6 +80,7 @@ class ConnectionService : Service() {
         synchronized(this) { destroyed = true }
         scope.cancel()
         link.stop()
+        wifi.discovery.release()
         current.value = LinkState.Disconnected("stopped")
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()

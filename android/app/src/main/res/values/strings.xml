@@ -3,4 +3,16 @@
     <string name="start">Start</string>
     <string name="stop">Stop</string>
     <string name="channel">Desktop connection</string>
+    <string name="desktops">Wi-Fi desktops</string>
+    <string name="phone_id">Phone ID: %1$s</string>
+    <string name="none_found">No desktops discovered</string>
+    <string name="paired_name">%1$s (paired)</string>
+    <string name="pair">Pair</string>
+    <string name="pair_with">Pair with %1$s</string>
+    <string name="forget">Forget</string>
+    <string name="forget_name">Forget %1$s</string>
+    <string name="code_hint">6-digit desktop code</string>
+    <string name="pair_failed">Wrong or expired code</string>
+    <string name="pair_ok">Paired with %1$s</string>
+    <string name="forget_error">Could not remove pairing</string>
 </resources>

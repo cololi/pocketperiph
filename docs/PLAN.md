@@ -63,8 +63,8 @@ Turn an idle Android phone into a microphone and speaker for Windows, macOS and 
 | Task | Branch | Depends on | Status |
 | --- | --- | --- | --- |
 | Wi-Fi transport spec (PROTOCOL.md) | lead | — | done |
-| 014 secure crate + desktop Wi-Fi/mDNS/pairing + Android JNI build | `task/014-secure-wifi-desktop` | — | in progress |
-| 015 android Wi-Fi: NSD discovery, pairing UI, USB/Wi-Fi switching | `task/015-android-wifi` | 014 | in progress |
+| 014 secure crate + desktop Wi-Fi/mDNS/pairing + Android JNI build | `task/014-secure-wifi-desktop` | — | done (S1-S7 deferred) |
+| 015 android Wi-Fi: NSD discovery, pairing UI, USB/Wi-Fi switching | `task/015-android-wifi` | 014 | merged; device test pending |
 | 017 desktop Wi-Fi security hardening (S1-S7 in SECURITY-TODO.md) | `task/017-wifi-hardening` | 014 | deferred by owner |
 
 ## Risks

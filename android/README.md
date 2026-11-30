@@ -1,3 +1,9 @@
+## Pairing over Wi-Fi
+
+For Wi-Fi, put both devices on the same Wi-Fi network, run `pocketperiphd pair` on the desktop, then open the app. Under **Wi-Fi desktops**, tap **Pair** and enter the desktop’s six digits. Pairing saves the desktop key without interrupting an active session. Tap **Start** to connect. Subsequent connections use the pinned desktop key, not the code. **Forget** removes local trust even if the desktop is offline; remove the phone on the desktop separately. Discovery runs while the app is visible or the connection service is running.
+
+While connected over Wi-Fi, the phone checks USB every two seconds with a TCP connection that sends no data. If USB accepts, the phone closes the probe, ends the Wi-Fi session with BYE, and starts a fresh USB handshake. If USB is busy or fails during handoff, the phone reconnects over Wi-Fi.
+
 ## Starting from adb
 
 Start or stop the connection service without opening an activity or showing a notification permission dialog:

@@ -3,19 +3,18 @@ package dev.pocketperiph.link
 import dev.pocketperiph.proto.*
 import java.io.Closeable
 import java.io.IOException
-import java.net.Socket
 import java.util.concurrent.ArrayBlockingQueue
 
-internal class SessionWriter(private val socket: Socket) : Closeable {
+internal class SessionWriter(private val transport: Transport) : Closeable {
+    private val socket = transport.socket
     private val end = Frame(Channel.Control, 0u, 0u, byteArrayOf())
     private val pending = ArrayBlockingQueue<Frame>(32)
     private val writer = Thread({
         try {
-            val output = socket.getOutputStream()
             while (true) {
                 val frame = pending.take()
                 if (frame === end) break
-                output.write(frame.encode())
+                transport.send(frame)
             }
         } catch (_: IOException) { socket.close() }
     }, "PocketPeriph-write").apply { isDaemon = true; start() }
