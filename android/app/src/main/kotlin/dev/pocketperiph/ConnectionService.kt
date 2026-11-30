@@ -10,6 +10,7 @@ import dev.pocketperiph.link.LinkState
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.dropWhile
 
 class ConnectionService : Service() {
     companion object {
@@ -25,10 +26,8 @@ class ConnectionService : Service() {
         super.onCreate()
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(CHANNEL, getString(R.string.channel), NotificationManager.IMPORTANCE_LOW))
-        startForeground(ID, notification(LinkState.Connecting))
-        link.start()
         scope.launch {
-            link.state.collect { state ->
+            link.state.dropWhile { it == LinkState.Disconnected("stopped") }.collect { state ->
                 current.value = state
                 if (manager.areNotificationsEnabled()) manager.notify(ID, notification(state))
             }
@@ -41,7 +40,12 @@ class ConnectionService : Service() {
         .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
         .setOnlyAlertOnce(true).setOngoing(true).build()
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int) = START_NOT_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val state = link.state.value
+        startForeground(ID, notification(if (state == LinkState.Disconnected("stopped")) LinkState.Connecting else state))
+        link.start()
+        return START_NOT_STICKY
+    }
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onDestroy() {
         scope.cancel()

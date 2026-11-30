@@ -81,6 +81,7 @@ class ConnectionTest {
                     server.close()
                     socket.handshake("desktop one")
                     connection.await { it == LinkState.Connected("desktop one") }
+                    connection.start()
                     socket.send(1u, ULong.MAX_VALUE - 9u, ControlMessage.Ping(ULong.MAX_VALUE))
                     val pong = socket.awaitHeartbeat<ControlMessage.Pong>()
                     assertEquals(pong.nonce, ULong.MAX_VALUE)
