@@ -55,7 +55,7 @@ Turn an idle Android phone into a microphone and speaker for Windows, macOS and 
 | AEC_MODE / AEC_STATS protocol, SpeakerSource + EchoCanceller interfaces | lead | — | done |
 | 008 aec-native (WebRTC APM for Android + host ERLE test) | `task/008-aec-native` | — | in progress |
 | 009 android-speaker-aec | `task/009-android-speaker-aec` | — | merged |
-| 010 desktop-speaker (PipeWire sink + test sources, sender) | `task/010-desktop-speaker` | 007 merged | in progress |
+| 010 desktop-speaker (PipeWire sink + test sources, sender) | `task/010-desktop-speaker` | 007 merged | done |
 | 011 ERLE harness in tools/latency + on-device measurement | `task/011-erle-harness` | 008-010 | todo |
 
 ## M3 tasks
@@ -66,7 +66,7 @@ Turn an idle Android phone into a microphone and speaker for Windows, macOS and 
 | 014 secure crate + desktop Wi-Fi/mDNS/pairing + Android JNI build | `task/014-secure-wifi-desktop` | — | done (S1-S7 deferred) |
 | 015 android Wi-Fi: NSD discovery, pairing UI, USB/Wi-Fi switching | `task/015-android-wifi` | 014 | merged; device test pending |
 | 018 Wi-Fi audio: low-latency Wi-Fi lock, adaptive jitter buffer | `task/018-wifi-audio-jitter` | 015 | in progress |
-| 019 macOS + Windows device backends (cpal: BlackHole, VB-CABLE, WASAPI loopback) | `task/019-desktop-device-backends` | — | in progress |
+| 019 macOS + Windows device backends (cpal: BlackHole, VB-CABLE, WASAPI loopback) | `task/019-desktop-device-backends` | — | merged; BlackHole/VB-CABLE untested on real virtual devices |
 | 017 desktop Wi-Fi security hardening (S1-S7 in SECURITY-TODO.md) | `task/017-wifi-hardening` | 014 | deferred by owner |
 
 ## Risks

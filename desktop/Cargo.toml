@@ -13,7 +13,12 @@ pipewire = ["dep:pipewire", "dep:crossbeam-queue"]
 pipewire = { version = "0.10", features = ["v0_3_50"], optional = true }
 crossbeam-queue = { version = "0.3", optional = true }
 
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+cpal = "0.17"
+
 [dependencies]
+rubato = { version = "0.16", default-features = false }
+rtrb = "0.3"
 pocketperiph-secure = { path = "../secure" }
 mdns-sd = "0.17"
 if-addrs = "0.14"

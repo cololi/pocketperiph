@@ -64,3 +64,10 @@ pub mod pipewire;
 
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
 pub mod pipewire_sink;
+
+/// Sample-format, channel and rate conversion shared by the device backends.
+pub mod convert;
+
+/// OS audio devices through cpal: BlackHole on macOS, VB-CABLE and WASAPI loopback on Windows.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub mod device;

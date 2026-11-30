@@ -174,7 +174,27 @@ pub(crate) fn open(spec: Option<&str>) -> io::Result<Option<Source>> {
                 Err(error) => return Err(error),
             }
         }
-        #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        None => match crate::audio::device::DeviceSpeakerSource::open(None) {
+            Ok(source) => Device::Test(Box::new(source)),
+            Err(error) => {
+                log::warn!("default speaker device unavailable: {error}; falling back to none");
+                return open(Some("none"));
+            }
+        },
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        Some("device") => Device::Test(Box::new(crate::audio::device::DeviceSpeakerSource::open(
+            None,
+        )?)),
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        Some(spec) if spec.starts_with("device:") && spec.len() > 7 => Device::Test(Box::new(
+            crate::audio::device::DeviceSpeakerSource::open(Some(&spec[7..]))?,
+        )),
+        #[cfg(not(any(
+            all(target_os = "linux", feature = "pipewire"),
+            target_os = "macos",
+            target_os = "windows"
+        )))]
         None => return open(Some("none")),
         Some("none") => {
             log::info!("speaker source=none");

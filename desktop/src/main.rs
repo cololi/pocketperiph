@@ -23,9 +23,9 @@ struct Args {
     no_adb: bool,
     #[arg(long)]
     exit_after_pongs: Option<u64>,
-    #[arg(long, value_name = "none|wav:PATH|pipewire")]
+    #[arg(long, value_name = "none|wav:PATH|pipewire|device[:NAME]")]
     mic_sink: Option<String>,
-    #[arg(long, value_name = "none|tone:HZ|wav:PATH|pipewire")]
+    #[arg(long, value_name = "none|tone:HZ|wav:PATH|pipewire|device[:NAME]")]
     speaker_source: Option<String>,
     #[arg(long)]
     exit_after_mic_seconds: Option<u64>,
@@ -33,6 +33,7 @@ struct Args {
 
 #[derive(clap::Subcommand)]
 enum Command {
+    Devices,
     Pair,
     Paired,
     Unpair { phone: String },
@@ -64,6 +65,17 @@ fn main() -> Result<(), Box<dyn Error>> {
     if let Some(command) = args.command {
         use pocketperiphd::wifi;
         match command {
+            Command::Devices => {
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
+                {
+                    pocketperiphd::audio::device::list_devices()
+                }
+                #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+                {
+                    println!("Device backends are available on macOS and Windows; on Linux use PipeWire.");
+                    Ok(())
+                }
+            }
             Command::Pair => wifi::command("pair", ""),
             Command::Paired => wifi::command("paired", ""),
             Command::Unpair { phone } => wifi::command("unpair", &phone),

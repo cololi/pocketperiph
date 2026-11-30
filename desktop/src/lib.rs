@@ -80,12 +80,21 @@ impl Server {
         Ok(self)
     }
 
+    /// The platform's virtual microphone: PipeWire on Linux, BlackHole 2ch on macOS,
+    /// VB-CABLE on Windows. Falls back to no sink (with a warning) when it is missing.
     pub fn with_default_mic_sink(mut self, seconds: Option<u64>) -> io::Result<Self> {
-        if cfg!(all(target_os = "linux", feature = "pipewire")) {
-            match self.set_mic_sink("pipewire", seconds) {
+        let default = if cfg!(all(target_os = "linux", feature = "pipewire")) {
+            Some("pipewire")
+        } else if cfg!(any(target_os = "macos", target_os = "windows")) {
+            Some("device")
+        } else {
+            None
+        };
+        if let Some(spec) = default {
+            match self.set_mic_sink(spec, seconds) {
                 Ok(()) => return Ok(self),
                 Err(error) => log::warn!(
-                    "default PipeWire microphone unavailable: {error}; falling back to none"
+                    "default virtual microphone unavailable: {error}; falling back to none"
                 ),
             }
             return self.with_mic_sink("none", None);
@@ -111,6 +120,12 @@ impl Server {
             )?),
             path if path.starts_with("wav:") && path.len() > 4 => {
                 Box::new(wav::Wav::new(path[4..].as_ref())?)
+            }
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            "device" => Box::new(audio::device::DeviceMicSink::open(None)?),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            name if name.starts_with("device:") && name.len() > 7 => {
+                Box::new(audio::device::DeviceMicSink::open(Some(&name[7..]))?)
             }
             _ => {
                 return Err(io::Error::new(
