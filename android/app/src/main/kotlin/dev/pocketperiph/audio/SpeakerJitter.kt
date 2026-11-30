@@ -1,13 +1,13 @@
 package dev.pocketperiph.audio
 
 internal sealed interface Playout {
-    data class Packet(val bytes: ByteArray, val fec: Boolean = false) : Playout
+    data class Packet(val bytes: ByteArray, val fec: Boolean = false, val arrivalUs: Long? = null) : Playout
     data object Plc : Playout
     data object Silence : Playout
 }
 
-internal class SpeakerJitter(private var next: UInt = 0u) {
-    private val packets = HashMap<UInt, ByteArray>()
+internal class SpeakerJitter(private var next: UInt = 0u, private val usb: Boolean = false) {
+    private val packets = HashMap<UInt, Playout.Packet>()
     private var playing = false
     private var missing = 0L
     private var recv = 0L
@@ -18,6 +18,7 @@ internal class SpeakerJitter(private var next: UInt = 0u) {
     private var resync = 0L
     private var trimmed = 0L
     private var deepTicks = 0
+    private val target = if (usb) 2 else 4
 
     @Synchronized fun push(seq: UInt, packet: ByteArray) {
         recv++
@@ -35,28 +36,31 @@ internal class SpeakerJitter(private var next: UInt = 0u) {
         }
         if (ahead >= 12) {
             deepTicks = 0
-            next = seq - 3u
-            packets.keys.removeAll { it - next >= 4u }
+            next = seq - (target - 1).toUInt()
+            packets.keys.removeAll { it - next >= target.toUInt() }
         }
-        packets[seq] = packet
-        if (ahead >= 3) playing = true
+        packets[seq] = Playout.Packet(packet, arrivalUs = System.nanoTime() / 1000)
+        if (ahead >= target - 1) playing = true
     }
 
     @Synchronized fun tick(): Playout {
         if (!playing) return Playout.Silence
+        if (usb && packets.size > target + 2) {
+            while (packets.size > target) if (packets.remove(next++) != null) trimmed++
+        }
         packets.remove(next++)?.let { packet ->
             missing = 0
-            deepTicks = if (packets.size > 6) deepTicks + 1 else 0
+            deepTicks = if (!usb && packets.size > 6) deepTicks + 1 else 0
             if (deepTicks == 100) {
                 while (packets.size > 4) if (packets.remove(next++) != null) trimmed++
                 deepTicks = 0
             }
-            return Playout.Packet(packet)
+            return packet
         }
         deepTicks = 0
         lost++
         missing++
-        packets[next]?.let { fec++; return Playout.Packet(it, true) }
+        packets[next]?.let { fec++; return it.copy(fec = true, arrivalUs = null) }
         if (missing > 20) return Playout.Silence
         plc++
         return Playout.Plc

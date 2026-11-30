@@ -1,5 +1,6 @@
 mod adb;
 pub mod audio;
+pub mod latency;
 pub mod measure;
 mod mic;
 mod speaker;
@@ -39,6 +40,7 @@ pub struct Server {
     mic: Option<mic::Mic>,
     speaker: Option<speaker::Source>,
     measurement: Option<measure::Measurement>,
+    latency: Option<latency::Probe>,
 }
 
 impl Server {
@@ -61,6 +63,7 @@ impl Server {
             mic: None,
             speaker: None,
             measurement: None,
+            latency: None,
         })
     }
 
@@ -152,6 +155,15 @@ impl Server {
         let mut active: Option<Session> = None;
         let mut usb_probe: Option<Session> = None;
         let result = thread::scope(|drains| loop {
+            if let Some(measurement) = &self.measurement {
+                measurement.poll_volume()?;
+            }
+            if self.latency.is_some() && self.start.elapsed() > Duration::from_secs(45) {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "latency measurement timed out waiting for phone",
+                ));
+            }
             if self.measurement.is_some()
                 && active.as_ref().is_none_or(|s| s.name.is_none())
                 && self.start.elapsed() > Duration::from_secs(45)
@@ -179,6 +191,9 @@ impl Server {
                 match session.step(&self) {
                     Ok(Progress::Goal) => {
                         let pongs = session.pongs;
+                        if let Some(probe) = &self.latency {
+                            probe.finish(&self, &session);
+                        }
                         session.bye(&self, ByeReason::Shutdown);
                         session.close(drains);
                         log::info!("phone disconnected reason=pong limit");
@@ -312,6 +327,7 @@ enum Progress {
 }
 
 struct Session {
+    sync: Option<(u64, f64)>,
     tcp: TcpStream,
     writer: Arc<writer::Writer>,
     speaker: Option<speaker::Sender>,
@@ -392,6 +408,7 @@ impl Session {
             name: None,
             decoder: FrameDecoder::new(),
             pongs: 0,
+            sync: None,
             last_frame: Instant::now(),
             next_ping: None,
             mic_demand: false,
@@ -552,7 +569,7 @@ impl Session {
                         measurement.mic(&frame)?;
                     }
                     if let Some(mic) = &server.mic {
-                        mic.packet(frame.seq, frame.payload);
+                        mic.packet(frame.seq, frame.timestamp_us, frame.payload);
                     }
                 }
                 continue;
@@ -679,6 +696,13 @@ impl Session {
                 ControlMessage::Pong {
                     echo_timestamp_us, ..
                 } if self.next_ping.is_some() => {
+                    let rtt = server.timestamp().saturating_sub(echo_timestamp_us);
+                    if self.sync.is_none_or(|(best, _)| rtt < best) {
+                        self.sync = Some((
+                            rtt,
+                            frame.timestamp_us as f64 - echo_timestamp_us as f64 - rtt as f64 / 2.,
+                        ));
+                    }
                     log::info!(
                         "pong rtt_ms={:.3}",
                         server.timestamp().saturating_sub(echo_timestamp_us) as f64 / 1000.0

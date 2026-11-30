@@ -299,6 +299,10 @@ pub(crate) struct Measurement {
     state: RefCell<State>,
 }
 struct State {
+    setting: Option<std::thread::JoinHandle<io::Result<()>>>,
+    pending: Option<(Phase, Instant)>,
+    previous_seq: Option<u32>,
+    switch_stats: bool,
     opts: Options,
     phases: std::vec::IntoIter<Phase>,
     started: Option<Instant>,
@@ -307,7 +311,30 @@ struct State {
     player: Option<Playback>,
     records: Arc<Mutex<Vec<Record>>>,
 }
+impl Drop for State {
+    fn drop(&mut self) {
+        if let Some(worker) = self.setting.take() {
+            let _ = worker.join();
+        }
+    }
+}
 impl Measurement {
+    pub(super) fn poll_volume(&self) -> io::Result<()> {
+        let mut state = self.state.borrow_mut();
+        if state
+            .setting
+            .as_ref()
+            .is_some_and(std::thread::JoinHandle::is_finished)
+        {
+            state
+                .setting
+                .take()
+                .unwrap()
+                .join()
+                .map_err(|_| io::Error::other("volume worker panicked"))??;
+        }
+        Ok(())
+    }
     /// Whether scored measurement has begun (the phone confirmed the stream configuration).
     /// A disconnect before that point is a retryable handshake hiccup, not a failed run.
     pub(super) fn in_progress(&self) -> bool {
@@ -337,12 +364,23 @@ impl Measurement {
         let mut trace = self.tap.0.lock().unwrap();
         trace.ready_mic = true;
         let stamp = now.duration_since(trace.epoch).as_secs_f64();
+        let previous = state.previous_seq.replace(packet.seq);
+        if let Some((phase, _)) = state.pending {
+            if state.switch_stats || previous.is_some_and(|seq| seq.wrapping_add(1) != packet.seq) {
+                trace.current = Some(Record::new(phase));
+                state.pending = None;
+            }
+        }
         if let Some(rec) = &mut trace.current {
             rec.mic.push(packet.seq, &frame, stamp);
         }
         Ok(())
     }
     pub(super) fn stats(&self, mode: u8, erle: i16, delay: u16) {
+        let mut state = self.state.borrow_mut();
+        if let Some((phase, since)) = state.pending {
+            state.switch_stats |= mode == phase.mode() || since.elapsed() >= Duration::from_secs(1);
+        }
         if let Some(rec) = &mut self.tap.0.lock().unwrap().current {
             rec.stats.push((rec.start.elapsed(), mode, erle, delay));
         }
@@ -350,6 +388,14 @@ impl Measurement {
     pub(super) fn step(&self, session: &mut Session, server: &Server) -> io::Result<bool> {
         let mut state = self.state.borrow_mut();
         let mut trace = self.tap.0.lock().unwrap();
+        if let Some((_, since)) = state.pending {
+            if since.elapsed() > Duration::from_secs(12) {
+                return Err(io::Error::other(
+                    "timed out waiting for post-switch mic audio",
+                ));
+            }
+            return Ok(false);
+        }
         if !(trace.ready_mic && trace.ready_speaker) {
             if state.started.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(12) {
                 return Err(io::Error::other("timed out waiting for mic/speaker audio"));
@@ -361,6 +407,9 @@ impl Measurement {
         }
         if let Some(rec) = &trace.current {
             if rec.start.elapsed() < state.opts.duration(rec.phase) {
+                return Ok(false);
+            }
+            if state.setting.is_some() {
                 return Ok(false);
             }
         }
@@ -396,19 +445,37 @@ impl Measurement {
             state.player.as_mut().unwrap().start()?;
         }
         log::info!("measurement phase={phase:?}");
-        trace.current = Some(Record {
+        if previous_mode.is_some_and(|mode| (mode == 2) != (phase.mode() == 2)) {
+            state.pending = Some((phase, Instant::now()));
+            state.switch_stats = false;
+        } else {
+            trace.current = Some(Record::new(phase));
+        }
+        Ok(false)
+    }
+}
+impl Record {
+    fn new(phase: Phase) -> Self {
+        Self {
             phase,
             start: Instant::now(),
             sent: Track::default(),
             mic: Track::default(),
             stats: Vec::new(),
-        });
-        Ok(false)
+        }
     }
 }
 
 impl Server {
-    pub fn measure(mut self, opts: &Options, stop: Arc<AtomicBool>) -> io::Result<Value> {
+    pub fn measure(self, opts: &Options, stop: Arc<AtomicBool>) -> io::Result<Value> {
+        self.measure_with_volume(opts, stop, None)
+    }
+    fn measure_with_volume(
+        mut self,
+        opts: &Options,
+        stop: Arc<AtomicBool>,
+        volume: Option<(PathBuf, String, u8)>,
+    ) -> io::Result<Value> {
         let phases = opts.phases()?;
         let records = Arc::new(Mutex::new(Vec::new()));
         let tap = Tap(Arc::new(Mutex::new(Trace {
@@ -427,6 +494,9 @@ impl Server {
         self.measurement = Some(Measurement {
             tap,
             state: RefCell::new(State {
+                pending: None,
+                previous_seq: None,
+                switch_stats: false,
                 opts: opts.clone(),
                 phases: phases.into_iter(),
                 started: None,
@@ -439,6 +509,16 @@ impl Server {
                     None
                 },
                 records: records.clone(),
+                setting: volume.map(|(adb, serial, level)| {
+                    std::thread::spawn(move || {
+                        Volume {
+                            adb: &adb,
+                            serial,
+                            armed: false,
+                        }
+                        .broadcast("SET", Some(level))
+                    })
+                }),
             }),
         });
         let result = self.run(stop.clone());
@@ -484,8 +564,11 @@ fn report(opts: &Options, records: &[Record]) -> io::Result<Value> {
     let trim = (opts.convergence_seconds * RATE as f64) as usize;
     let segment = |track: &Track| track.pcm.get(trim..).unwrap_or_default().len();
     let span = segment(&off.mic).min(segment(&off.sent));
-    let limit = (RATE.min(span / 3)) as isize;
-    let width = span.min(limit as usize + RATE);
+    let origin = off.mic.origin() - off.sent.origin();
+    let room = span.saturating_sub(FRAME * 2) as isize;
+    let low = ((-origin * RATE as f64).ceil() as isize).max(-room);
+    let high = (((1. - origin) * RATE as f64).floor() as isize).min(room);
+    let width = span.min(RATE + high.max(0) as usize + (-low).max(0) as usize);
     let mut windows = vec![0, (span - width) / 2, span - width];
     windows.dedup();
     let mut peaks: Vec<_> = windows
@@ -495,29 +578,27 @@ fn report(opts: &Options, records: &[Record]) -> io::Result<Value> {
             signal::correlation(
                 off.sent.pcm.get(window.clone())?,
                 off.mic.pcm.get(window)?,
-                -(FRAME as isize * 2),
-                limit,
+                low,
+                high,
             )
         })
         .inspect(|(lag, quality)| {
             log::info!(
                 "mode-0 correlation window: delay {:.1} ms, peak {quality:.3}",
-                *lag as f64 * 1000. / RATE as f64
+                (*lag as f64 / RATE as f64 + origin) * 1000.
             )
         })
-        .filter(|(_, quality)| *quality >= 0.25)
         .collect();
+    let window_peaks: Vec<_> = peaks.iter().map(|&(lag, peak)| json!({"delay_ms": (lag as f64 / RATE as f64 + origin)*1000., "peak": peak})).collect();
+    if peaks.iter().any(|&(_, peak)| peak >= 0.25) {
+        peaks.retain(|&(_, peak)| peak >= 0.25);
+    }
     peaks.sort_unstable_by_key(|&(lag, _)| lag);
     let &(lag, quality) = peaks
         .get(peaks.len() / 2)
         .ok_or_else(|| io::Error::other("no mode-0 correlation reference"))?;
     let latency = lag as f64 / RATE as f64 + off.mic.origin() - off.sent.origin();
-    if quality < 0.25 || latency < 0. {
-        return Err(io::Error::other(format!(
-            "unreliable mode-0 acoustic reference (peak {quality:.3}, delay {:.1} ms)",
-            latency * 1000.
-        )));
-    }
+    let reliable = quality >= 0.25;
     let frame_delay =
         |rec: &Record| ((latency + rec.sent.origin() - rec.mic.origin()) * 100.).round() as isize;
     let level = |rec: &Record| {
@@ -527,7 +608,7 @@ fn report(opts: &Options, records: &[Record]) -> io::Result<Value> {
             frame_delay(rec),
         )
     };
-    let baseline = level(off).ok_or_else(|| io::Error::other("no active baseline frames"))?;
+    let baseline = level(off);
     let mut modes = Vec::new();
     let mut echo_pass = false;
     for rec in records {
@@ -547,25 +628,35 @@ fn report(opts: &Options, records: &[Record]) -> io::Result<Value> {
         let avg = |values: Vec<f64>| {
             (!values.is_empty()).then(|| values.iter().sum::<f64>() / values.len() as f64)
         };
-        let echo = level(rec).ok_or_else(|| io::Error::other("no active far-end samples"))?;
-        let (erle, limited) = signal::erle(baseline, echo, floor);
-        echo_pass |= mode == 1 && available == Some(true) && erle >= 25.;
-        let display = match available {
-            Some(false) => "unavailable (phone reports a different mode)".into(),
-            _ if limited => format!(">= {erle:.1} dB (noise-floor limited)"),
-            _ => format!("{erle:.1} dB"),
+        let echo = level(rec);
+        let score = baseline
+            .zip(echo)
+            .map(|(baseline, echo)| signal::erle(baseline, echo, floor));
+        if reliable && score.is_none() {
+            return Err(io::Error::other("no active far-end samples"));
+        }
+        let score = score.filter(|_| reliable && available != Some(false));
+        echo_pass |=
+            mode == 1 && available == Some(true) && score.is_some_and(|(erle, _)| erle >= 25.);
+        let display = match score {
+            None if !reliable => "unreliable (weak mode-0 correlation)".into(),
+            None => "unavailable (phone reports a different mode)".into(),
+            Some((erle, true)) => format!(">= {erle:.1} dB (noise-floor limited)"),
+            Some((erle, false)) => format!("{erle:.1} dB"),
         };
         modes.push(json!({
             "mode":mode, "available":available, "echo_dbfs":echo,
-            "erle_db":(!limited && available!=Some(false)).then_some(erle),
-            "erle_lower_bound_db":(limited && available!=Some(false)).then_some(erle), "erle_display":display,
+            "erle_db":score.filter(|(_,limited)| !limited).map(|s|s.0),
+            "erle_lower_bound_db":score.filter(|(_,limited)| *limited).map(|s|s.0), "erle_display":display,
             "phone_erle_db":avg(stats.iter().filter(|row|row.2!=i16::MIN).map(|row|f64::from(row.2)/100.).collect()),
             "phone_delay_ms":avg(stats.iter().map(|row|f64::from(row.3)).collect())
         }));
     }
     let mut double = Value::Null;
     let mut near_pass = false;
-    if let Some(both) = records
+    if !reliable {
+        double = json!({"status":"unreliable mode-0 delay"});
+    } else if let Some(both) = records
         .iter()
         .find(|rec| matches!(rec.phase, Phase::Both(_)))
     {
@@ -606,9 +697,9 @@ fn report(opts: &Options, records: &[Record]) -> io::Result<Value> {
             double = json!({"mode":mode,"error":"no aligned active double-talk blocks"});
         }
     }
-    let evaluable = double["status"] != "near SNR too low" && double["error"].is_null();
+    let evaluable = reliable && double["status"] != "near SNR too low" && double["error"].is_null();
     Ok(
-        json!({"noise_floor_dbfs":floor,"loop_latency_ms":latency*1000.,"correlation_peak":quality,"modes":modes,"double_talk":double,"mode_1_erle_pass":echo_pass,"mode_1_double_talk_pass":evaluable.then_some(near_pass),"criterion_3_pass":evaluable.then_some(echo_pass && near_pass)}),
+        json!({"noise_floor_dbfs":floor,"loop_latency_ms":latency*1000.,"correlation_peak":quality,"correlation_windows":window_peaks,"erle_reliable":reliable,"modes":modes,"double_talk":double,"mode_1_erle_pass":reliable.then_some(echo_pass),"mode_1_double_talk_pass":evaluable.then_some(near_pass),"criterion_3_pass":(reliable && evaluable).then_some(echo_pass && near_pass)}),
     )
 }
 
@@ -617,6 +708,7 @@ struct Volume<'a> {
     serial: String,
     armed: bool,
 }
+
 impl Volume<'_> {
     fn command(&self) -> Command {
         let mut command = Command::new(self.adb);
@@ -703,10 +795,6 @@ pub fn command(
         "tcp:47800",
         &format!("tcp:{}", server.port()?),
     ]))?;
-    // Raise the test volume before the phone connects: the broadcast blocks this thread for
-    // ~0.5 s, and a phone whose HELLO goes unanswered that long gives up the handshake.
-    guard.armed = true;
-    guard.broadcast("SET", Some(opts.volume))?;
     adb::output(guard.command().args([
         "shell",
         "am",
@@ -714,13 +802,20 @@ pub fn command(
         "-n",
         "dev.pocketperiph/.ConnectionService",
     ]))?;
+    guard.armed = true;
     let result = (|| {
-        let report = server.measure(&opts, stop)?;
+        let report = server.measure_with_volume(
+            &opts,
+            stop,
+            Some((adb.into(), guard.serial.clone(), opts.volume)),
+        )?;
         let text = serde_json::to_string_pretty(&report)?;
         println!("{text}");
         eprintln!(
             "Criterion 3: {}",
-            if report["double_talk"]["status"] == "near SNR too low" {
+            if report["erle_reliable"] == false {
+                "NOT EVALUATED (weak mode-0 correlation)"
+            } else if report["double_talk"]["status"] == "near SNR too low" {
                 "NOT EVALUATED (near SNR too low)"
             } else if report["criterion_3_pass"] == true {
                 "PASS"
@@ -745,5 +840,69 @@ pub fn command(
         ))),
         (_, Err(restore)) => Err(io::Error::other(format!("restore phone volume: {restore}"))),
         (result, Ok(())) => result,
+    }
+}
+
+#[cfg(test)]
+mod report_tests {
+    use super::*;
+
+    #[test]
+    fn reports_full_second_and_retains_weak_windows() {
+        let options = Options {
+            volume: 8,
+            modes: Some(vec![0]),
+            floor_seconds: 1.,
+            mode_seconds: 3.,
+            convergence_seconds: 0.,
+            double_talk_seconds: 1.,
+            double_talk: false,
+            near_end_volume: 0.5,
+            serial: None,
+            json: None,
+        };
+        let mut reference = Vec::new();
+        signal::Decimator::default().extend(&signal::stimulus(12345, false), &mut reference);
+        let track = |pcm: Vec<f32>| Track {
+            powers: pcm.chunks(FRAME).map(signal::power).collect(),
+            pcm,
+            origins: vec![0.],
+            ..Default::default()
+        };
+        for strong in [true, false] {
+            let mut response = vec![0.; reference.len()];
+            if strong {
+                response[RATE..].copy_from_slice(&reference[..reference.len() - RATE]);
+            }
+            let records = [
+                Record {
+                    phase: Phase::Floor,
+                    start: Instant::now(),
+                    sent: Track::default(),
+                    mic: track(vec![0.; RATE]),
+                    stats: vec![],
+                },
+                Record {
+                    phase: Phase::Far(0),
+                    start: Instant::now(),
+                    sent: track(reference.clone()),
+                    mic: track(response),
+                    stats: vec![],
+                },
+            ];
+            let result = report(&options, &records).unwrap();
+            assert_eq!(result["erle_reliable"], strong);
+            assert_eq!(result["correlation_windows"].as_array().unwrap().len(), 3);
+            if strong {
+                assert_eq!(result["loop_latency_ms"], 1000.);
+            } else {
+                assert_eq!(result["correlation_peak"], 0.);
+                assert!(result["loop_latency_ms"].is_number());
+                assert!(result["mode_1_erle_pass"].is_null());
+                assert!(result["mode_1_double_talk_pass"].is_null());
+                assert_eq!(result["double_talk"]["status"], "unreliable mode-0 delay");
+                assert!(result["modes"][0]["erle_db"].is_null());
+            }
+        }
     }
 }

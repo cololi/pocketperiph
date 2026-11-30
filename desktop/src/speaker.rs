@@ -297,6 +297,7 @@ impl Sender {
                             false
                         }
                     };
+                let read = Instant::now();
                 if !captured {
                     pcm.fill(0.);
                 }
@@ -312,6 +313,7 @@ impl Sender {
                         .expect("bounded speaker frame");
                         writer.audio(
                             tick,
+                            read,
                             bytes,
                             !captured,
                             measurement.as_ref().map(|tap| tap.reference(seq, &pcm)),
@@ -330,10 +332,11 @@ impl Sender {
                 if now.duration_since(stats) >= Duration::from_secs(5) {
                     let stats_now = writer.stats();
                     log::info!(
-                        "speaker stats sent={} silence={} dropped={}",
+                        "speaker stats sent={} silence={} dropped={} writer_us={:?}",
                         stats_now.sent,
                         stats_now.silence,
-                        stats_now.dropped + skipped
+                        stats_now.dropped + skipped,
+                        stats_now.writer_us
                     );
                     stats = now;
                 }

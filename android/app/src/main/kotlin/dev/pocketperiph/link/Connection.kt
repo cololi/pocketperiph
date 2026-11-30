@@ -124,7 +124,7 @@ internal class Connection(private val host: String, private val port: Int, priva
         } finally { publish(LinkState.Disconnected("stopped")) }
     }
 
-    private fun session(transport: Transport, switch: () -> Unit) = SessionWriter(transport).use { output ->
+    private fun session(transport: Transport, switch: () -> Unit) = SessionWriter(transport, log).use { output ->
         val socket = transport.socket
         socket.tcpNoDelay = true
         socket.soTimeout = 150
@@ -196,7 +196,7 @@ internal class Connection(private val host: String, private val port: Int, priva
                         is ControlMessage.StreamConfig -> if (connected && msg.channel == Channel.SpeakerDown) {
                             speaker.getAndSet(null)?.close()
                             if (msg.codec == Codec.Opus && msg.sampleRate == 48000u && msg.channels.toInt() == 1 && msg.frameUs.toInt() == FRAME_US) {
-                                SpeakerPlayer(checkNotNull(echo), speakerDecoder, speakerOutput, speakerPriority, log).also {
+                                SpeakerPlayer(checkNotNull(echo), speakerDecoder, speakerOutput, speakerPriority, log, transport.desktop == null).also {
                                     speaker.set(it); it.start()
                                 }
                             } else log("speaker error=unsupported config")

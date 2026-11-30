@@ -46,6 +46,7 @@ struct Queues {
     stats: Stats,
 }
 struct AudioPacket {
+    read: Instant,
     tick: Instant,
     bytes: Vec<u8>,
     silence: bool,
@@ -69,6 +70,7 @@ impl Queues {
 }
 #[derive(Copy, Clone, Default)]
 pub(crate) struct Stats {
+    pub writer_us: Option<u64>,
     pub sent: u64,
     pub silence: u64,
     pub dropped: u64,
@@ -103,6 +105,7 @@ impl Writer {
                 } else if queues.finishing {
                     break;
                 } else if let Some(AudioPacket {
+                    read,
                     tick,
                     bytes,
                     silence,
@@ -119,7 +122,7 @@ impl Writer {
                         queues.stats.dropped += 1;
                         continue;
                     }
-                    (bytes, Some((silence, reference)))
+                    (bytes, Some((silence, reference, read)))
                 } else {
                     queues = if let Some(probes) = &queues.probes {
                         let wait = probes.due.saturating_duration_since(Instant::now());
@@ -133,17 +136,19 @@ impl Writer {
                 let sent = Instant::now();
                 let result = output.write_all(&bytes);
                 if result.is_ok() {
-                    if let Some((_, Some(reference))) = &audio {
+                    if let Some((_, Some(reference), _)) = &audio {
                         reference.sent(sent);
                     }
                 }
+                let written = Instant::now();
                 queues = worker.queues.lock().unwrap();
                 if let Err(error) = result {
                     log::debug!("session write failed: {error}");
                     let _ = tcp.shutdown(Shutdown::Both);
                     break;
                 }
-                if let Some((silence, _)) = audio {
+                if let Some((silence, _, read)) = audio {
+                    queues.stats.writer_us = Some((written - read).as_micros() as u64);
                     queues.stats.sent += 1;
                     queues.stats.silence += u64::from(silence);
                 }
@@ -165,6 +170,7 @@ impl Writer {
     pub(crate) fn audio(
         &self,
         tick: Instant,
+        read: Instant,
         bytes: Vec<u8>,
         silence: bool,
         reference: Option<crate::measure::Reference>,
@@ -175,6 +181,7 @@ impl Writer {
             queues.stats.dropped += 1;
         }
         queues.audio.push_back(AudioPacket {
+            read,
             tick,
             bytes,
             silence,

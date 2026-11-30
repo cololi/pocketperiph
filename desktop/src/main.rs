@@ -33,6 +33,10 @@ struct Args {
 
 #[derive(clap::Subcommand)]
 enum Command {
+    Latency {
+        #[arg(long)]
+        serial: Option<String>,
+    },
     MeasureAec {
         #[command(flatten)]
         options: pocketperiphd::measure::Options,
@@ -73,6 +77,35 @@ fn main() -> Result<(), Box<dyn Error>> {
     if let Some(command) = args.command {
         use pocketperiphd::wifi;
         match command {
+            Command::Latency { serial } => {
+                let name = args.name.unwrap_or(default_name()?);
+                let wifi = if args.no_wifi {
+                    None
+                } else {
+                    Some(wifi::Wifi::bind(args.wifi_port, &name)?)
+                };
+                let mut server = Server::bind(args.port, name, None, None)?.with_wifi(wifi);
+                if let Some(spec) = args.mic_sink {
+                    server = server.with_mic_sink(&spec, None)?;
+                }
+                if let Some(spec) = args.speaker_source {
+                    server = server.with_speaker_source(Some(&spec))?;
+                }
+                let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let signal = stop.clone();
+                ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed))?;
+                let adb = args
+                    .adb
+                    .or_else(|| std::env::var_os("ADB").map(Into::into))
+                    .unwrap_or_else(|| "adb".into());
+                return Ok(pocketperiphd::latency::command(
+                    server,
+                    &adb,
+                    serial,
+                    !args.no_adb,
+                    stop,
+                )?);
+            }
             Command::MeasureAec {
                 mut options,
                 no_double_talk,

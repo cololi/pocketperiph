@@ -12,6 +12,7 @@ const val FRAME_SAMPLES = 480
 const val FRAME_US = 10000
 
 interface PcmSource : Closeable {
+    fun readStats(): String = ""
     fun clientSilenced(): Boolean? = null
     fun platformAec(enabled: Boolean): Boolean = false
     fun read(samples: ShortArray): Long
@@ -21,7 +22,7 @@ interface PcmSource : Closeable {
 interface FrameEncoder : Closeable { fun encode(samples: ShortArray): ByteArray }
 
 class MicStreamer(
-    private val source: () -> PcmSource,
+    private val source: (Int) -> PcmSource,
     private val encoder: () -> FrameEncoder,
     private val setPriority: () -> Unit = {},
     private val log: (String) -> Unit = {},
@@ -38,8 +39,12 @@ class MicStreamer(
     }
     private var active: Capture? = null
 
-    private inline fun Capture.withInput(block: (PcmSource) -> Unit) {
-        source().use { current ->
+    private inline fun Capture.withInput(mode: Int, block: (PcmSource) -> Unit) {
+        val opened = try { source(mode) } catch (error: Exception) {
+            log("mic error=${error.message ?: error.javaClass.simpleName}")
+            return
+        }
+        opened.use { current ->
             synchronized(this) {
                 if (stopReason != null) return
                 input = current
@@ -95,23 +100,30 @@ class MicStreamer(
                 var configured = false
                 var retries = 0
                 var backoff = 250L
+                var lastReport = System.nanoTime()
+                var lastTimestamp = Long.MIN_VALUE
                 while (capture.stopReason == null) {
                     val guard = startDelayMs()
                     if (guard > 0) waitMs(capture.stopped, guard)
                     if (capture.stopReason != null) return
-                    capture.withInput { input ->
+                    val mode = aec?.mode ?: 1
+                    fun switched() = aec != null && (aec.mode == 2) != (mode == 2)
+                    capture.withInput(mode) { input ->
                         var silenced = input.clientSilenced()
                         if (!configured) {
                             config(ControlMessage.StreamConfig(Channel.MicUp, Codec.Opus, SAMPLE_RATE.toUInt(), 1u, FRAME_US.toUShort()))
                             log("mic state=ON")
                             configured = true
                         }
-                        val process = aec?.capture(input)
+                        val process = aec?.capture(input, mode)
+                        var first = true
                         var zeroFrames = 0
                         var sinceCheck = 0
-                        while (capture.stopReason == null && silenced != true) {
-                            val timestamp = input.read(samples)
+                        while (capture.stopReason == null && silenced != true && !switched()) {
+                            val timestamp = maxOf(lastTimestamp + 1, input.read(samples))
+                            val readEnd = System.nanoTime()
                             if (capture.stopReason != null) return
+                            if (switched()) break
                             zeroFrames = if (samples.all { it == 0.toShort() }) minOf(100, zeroFrames + 1) else 0
                             if (++sinceCheck == 100 || (zeroFrames == 100 && silenced == null)) {
                                 silenced = input.clientSilenced()
@@ -124,9 +136,20 @@ class MicStreamer(
                                 backoff = 250
                             }
                             process?.invoke(samples, timestamp)
+                            val encodeStart = System.nanoTime()
                             val packet = codec.encode(samples)
+                            val encoded = System.nanoTime()
                             if (capture.stopReason != null) break
+                            if (first && lastTimestamp != Long.MIN_VALUE) {
+                                seq += (((timestamp - lastTimestamp + FRAME_US / 2) / FRAME_US - 1).coerceAtLeast(0)).toUInt()
+                            }
+                            first = false
                             audio(Frame(Channel.MicUp, seq++, timestamp.toULong(), packet))
+                            lastTimestamp = timestamp
+                            if (encoded - lastReport >= 5_000_000_000L) {
+                                log("latency mic read_frames=${samples.size} ${input.readStats()} process_us=${(encodeStart - readEnd) / 1000} encode_us=${(encoded - encodeStart) / 1000}")
+                                lastReport = encoded
+                            }
                             for (sample in samples) squares += (sample.toInt() * sample.toInt()).toDouble()
                             if (++frames == 500) {
                                 val power = squares / (frames * FRAME_SAMPLES) / (32768.0 * 32768.0)
@@ -136,12 +159,13 @@ class MicStreamer(
                             }
                         }
                         if (capture.stopReason != null) return
-                        log("mic warning=silenced")
+                        if (!switched()) log("mic warning=silenced")
                         synchronized(capture) {
                             if (capture.stopReason == null) input.stop()
                             capture.input = null
                         }
                     }
+                    if (switched()) continue
                     retries++
                     waitMs(capture.stopped, backoff)
                     backoff = minOf(2000, backoff * 2)

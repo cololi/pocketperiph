@@ -6,7 +6,7 @@ use std::{
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, SyncSender},
-        Arc,
+        Arc, Mutex,
     },
     thread,
     time::{Duration, Instant},
@@ -84,6 +84,8 @@ impl Timing {
 
 #[derive(Default)]
 struct Jitter {
+    stamps: [Option<(u32, u64)>; 16],
+    last_played: Option<(Instant, u64)>,
     timing: Timing,
     packets: HashMap<u32, Vec<u8>>,
     next: u32,
@@ -281,6 +283,7 @@ impl Playout {
         while now >= self.next {
             self.next += TICK;
             let source = jitter.tick();
+            let original = matches!(source, Source::Packet(_));
             let counts = decoder.is_some() && source != Source::Silence;
             let frame = decoder
                 .as_deref_mut()
@@ -294,6 +297,12 @@ impl Playout {
                 continue;
             }
             self.retry_at = None;
+            if original {
+                let seq = jitter.next.wrapping_sub(1);
+                jitter.last_played = jitter.stamps[(seq % 16) as usize]
+                    .filter(|(key, _)| *key == seq)
+                    .map(|(_, stamp)| (Instant::now(), stamp));
+            }
             if counts {
                 if let Some(left) = &mut self.remaining {
                     *left -= 1;
@@ -325,9 +334,17 @@ fn decode(decoder: &mut Decoder, source: Source<'_>) -> Frame {
     frame
 }
 
-type Packet = (u64, u32, Vec<u8>, Instant);
+type Packet = (u64, u32, u64, Vec<u8>, Instant);
+
+#[derive(Clone, Copy)]
+pub(crate) struct Sample {
+    pub depth_ms: usize,
+    pub offset_us: u64,
+    pub played: Option<(Instant, u64)>,
+}
 
 pub(crate) struct Mic {
+    pub sample: Arc<Mutex<Option<Sample>>>,
     epoch: Arc<AtomicU64>,
     consumers: Arc<AtomicBool>,
     packets: SyncSender<Packet>,
@@ -341,12 +358,15 @@ impl Mic {
         let (packets, receiver) = mpsc::sync_channel(QUEUE_SIZE);
         let generation = Arc::clone(&epoch);
         let demand = Arc::clone(&consumers);
+        let sample = Arc::new(Mutex::new(None));
+        let report = Arc::clone(&sample);
         let worker = thread::spawn(move || {
-            let result = play(&mut *sink, seconds, receiver, &generation, &demand);
+            let result = play(&mut *sink, seconds, receiver, &generation, &demand, &report);
             let close = sink.close();
             result.and(close)
         });
         Self {
+            sample,
             epoch,
             consumers,
             packets,
@@ -362,10 +382,12 @@ impl Mic {
         );
     }
 
-    pub fn packet(&self, seq: u32, bytes: Vec<u8>) {
+    pub fn packet(&self, seq: u32, stamp: u64, bytes: Vec<u8>) {
         let epoch = self.epoch.load(Ordering::Relaxed);
         if epoch & 1 != 0 {
-            let _ = self.packets.try_send((epoch, seq, bytes, Instant::now()));
+            let _ = self
+                .packets
+                .try_send((epoch, seq, stamp, bytes, Instant::now()));
         }
     }
     pub fn consumers(&self) -> bool {
@@ -390,6 +412,7 @@ fn play(
     packets: Receiver<Packet>,
     epoch: &AtomicU64,
     consumers: &AtomicBool,
+    report: &Mutex<Option<Sample>>,
 ) -> io::Result<()> {
     let next = Instant::now() + TICK;
     let mut poll = next;
@@ -416,6 +439,7 @@ fn play(
         clock.skip_stall(now, &mut jitter);
         let generation = epoch.load(Ordering::Acquire);
         if generation != current {
+            *report.lock().unwrap() = None;
             current = generation;
             jitter = Jitter::default();
             decoder = if current & 1 != 0 {
@@ -428,7 +452,7 @@ fn play(
                 return Ok(());
             }
         }
-        for (generation, seq, bytes, arrival) in batch.drain(..) {
+        for (generation, seq, stamp, bytes, arrival) in batch.drain(..) {
             if generation == current
                 && matches!(
                     opus::packet::get_nb_samples(&bytes, SAMPLE_RATE),
@@ -436,18 +460,25 @@ fn play(
                 )
             {
                 jitter.push_at(seq, bytes, arrival);
+                jitter.stamps[(seq % 16) as usize] = Some((seq, stamp));
             }
         }
         if now >= poll {
             consumers.store(sink.has_consumers(), Ordering::Relaxed);
             poll = now + Duration::from_secs(1);
         }
+        let offset_us = now.saturating_duration_since(clock.next).as_micros() as u64;
         if clock.write_due(now, &mut jitter, decoder.as_mut(), sink) {
             return Ok(());
         }
         if decoder.is_some() && now >= stats {
+            *report.lock().unwrap() = Some(Sample {
+                depth_ms: jitter.packets.len() * 10,
+                offset_us,
+                played: jitter.last_played.take(),
+            });
             log::info!(
-                "mic stats recv={} lost={} late={} fec={} plc={} stretch={} shrink={} trim={} buffer_ms={} target_ms={} resync={}",
+                "mic stats recv={} lost={} late={} fec={} plc={} stretch={} shrink={} trim={} buffer_ms={} target_ms={} resync={} playout_offset_us={offset_us}",
                 jitter.recv,
                 jitter.lost,
                 jitter.late,

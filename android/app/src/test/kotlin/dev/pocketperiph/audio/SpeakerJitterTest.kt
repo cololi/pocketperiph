@@ -4,6 +4,37 @@ import org.testng.Assert.*
 import org.testng.annotations.Test
 
 class SpeakerJitterTest {
+    @Test fun usbPrerollsTwoPacketsAndBoundsSteadyDepth() {
+        val jitter = SpeakerJitter(usb = true)
+        jitter.offer(0u)
+        assertEquals(jitter.tick(), Playout.Silence)
+        jitter.offer(1u)
+        expectPacket(jitter, 0u)
+        for (seq in 2u..5u) jitter.offer(seq)
+        expectPacket(jitter, 4u)
+        repeat(200) { index ->
+            jitter.offer((index + 6).toUInt())
+            expectPacket(jitter, (index + 5).toUInt())
+            assertTrue(jitter.stats().substringAfter("buffer_ms=").substringBefore(' ').toInt() <= 30)
+        }
+    }
+
+    @Test fun bufferGrowsOnNewUnderrunsAndKeepsStableSize() {
+        for (fast in listOf(false, true)) {
+            var actual = 500
+            val logs = mutableListOf<String>()
+            val buffer = SpeakerBuffer(144, 1440, { actual }, { actual = maxOf(432, it) }, logs::add, 7, fast)
+            assertEquals(actual, if (fast) 432 else 500)
+            assertEquals(logs.single(), "speaker buffer_frames=$actual underruns=7")
+            val initial = actual
+            buffer.update(12)
+            assertEquals(actual, initial + 144)
+            repeat(1200) { buffer.update(12) }
+            assertEquals(actual, initial + 144)
+            for (count in 13..30) buffer.update(count)
+            assertEquals(actual, 864)
+        }
+    }
     private fun SpeakerJitter.offer(seq: UInt) = push(seq, byteArrayOf(seq.toByte()))
     private fun expectPacket(jitter: SpeakerJitter, seq: UInt, fec: Boolean = false) {
         val packet = jitter.tick() as Playout.Packet

@@ -32,7 +32,8 @@ class ConnectionService : Service() {
         { checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED },
         ::updateForeground, { Log.i("PocketPeriph", it) })
     private var destroyed = false
-    private val mic = MicStreamer(::AndroidPcmSource, ::OpusEncoder,
+    private val audioManager by lazy { getSystemService(android.media.AudioManager::class.java) }
+    private val mic = MicStreamer({ mode -> AndroidPcmSource(mode, audioManager) { Log.i("PocketPeriph", it) } }, ::OpusEncoder,
         { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }, { Log.i("PocketPeriph", it) }, ::ensureCaptureAllowed)
     private val wifi by lazy { dev.pocketperiph.wifi.WifiRuntime.get(this) }
     private fun platformWifiLock(mode: Int, tag: String): WifiAudioLock.Lock {
@@ -49,6 +50,7 @@ class ConnectionService : Service() {
         platformWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "PocketPeriph:audio-high-perf")
     ) { Log.i("PocketPeriph", it) }
     private val link by lazy { Connection("127.0.0.1", 47800, Build.MODEL, mic, wifi = wifi,
+        speakerOutput = { AndroidSpeakerOutput(audioManager.getProperty(android.media.AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER)?.toIntOrNull()) },
         wifiActive = { active -> audioLock.setActive(active) }) { Log.i("PocketPeriph", it) } }
 
     override fun onCreate() {

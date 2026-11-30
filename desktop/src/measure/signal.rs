@@ -97,12 +97,23 @@ pub(super) fn power(samples: &[f32]) -> f64 {
 pub(super) fn db(power: f64) -> f64 {
     10. * power.max(1e-12).log10()
 }
+/// ERLE of a mode from the mode-0 echo level (`baseline`), the mode's mic level during
+/// far-end activity (`level`) and the mode-0 noise floor (all dBFS).
+///
+/// When `level` is within 3 dB of the floor the residual echo cannot be separated from
+/// noise, so the result is a lower bound (`true`). The residual echo can never exceed the
+/// whole output power, so `echo0 - level` is always a valid bound, where `echo0` is the
+/// mode-0 echo with the floor's power removed. Modes with noise suppression can legitimately
+/// output less than the mode-0 floor; clamping to the floor would understate them.
 pub(super) fn erle(baseline: f64, level: f64, floor: f64) -> (f64, bool) {
     let limited = level <= floor + 3.;
-    (
-        baseline - if limited { level.max(floor) } else { level },
-        limited,
-    )
+    let power = |db: f64| 10f64.powf(db / 10.);
+    let echo0 = if baseline > floor {
+        10. * (power(baseline) - power(floor)).log10()
+    } else {
+        baseline
+    };
+    (if limited { echo0 } else { baseline } - level, limited)
 }
 
 pub(super) fn correlation(
@@ -299,7 +310,11 @@ mod tests {
     #[test]
     fn floor_and_gating() {
         assert_eq!(erle(-20., -50., -70.), (30., false));
-        assert_eq!(erle(-20., -61., -60.), (40., true));
+        let (bound, limited) = erle(-20., -61., -60.);
+        assert!(limited && (bound - 41.).abs() < 0.01, "{bound}");
+        // Noise suppression pushes the output below the mode-0 floor: the bound follows it.
+        let (bound, limited) = erle(-47., -75.6, -68.5);
+        assert!(limited && (bound - 28.57).abs() < 0.05, "{bound}");
         assert!((gated(&[0., 0.25], &[0., 1., 0.01], 1).unwrap() + 20.).abs() < 0.001);
     }
 }

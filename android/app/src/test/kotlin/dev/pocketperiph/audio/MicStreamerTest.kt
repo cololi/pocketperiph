@@ -45,7 +45,66 @@ class StuckSource : PcmSource {
 }
 
 class MicStreamerTest {
+    @Test fun sourcesFollowModes() {
+        for (mode in 0..3) for (raw in listOf(false, true)) {
+            val expected = when {
+                mode == 2 -> android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION
+                raw -> android.media.MediaRecorder.AudioSource.UNPROCESSED
+                else -> android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION
+            }
+            assertEquals(captureSource(mode, raw), expected)
+        }
+    }
+
+    @Test fun modeSwitchReopensWithoutReconfiguringStream() {
+        val opened = LinkedBlockingQueue<Pair<Int, GatedSource>>()
+        val frames = LinkedBlockingQueue<Frame>()
+        val aec = AecSession(NoEchoCanceller(), { 0 }, {}, {})
+        var configs = 0
+        val mic = MicStreamer({ mode -> GatedSource().also { opened.add(mode to it) } }, ::FakeEncoder)
+        try {
+            mic.enable({ configs++ }, frames::add, aec)
+            var source = opened.next().also { assertEquals(it.first, 1) }.second
+            source.timestamps.add(10000)
+            assertEquals(frames.next().seq, 0u)
+            for ((index, mode) in listOf(2, 3).withIndex()) {
+                aec.select(mode.toUByte())
+                source.timestamps.add(1)
+                val replacement = opened.next()
+                assertEquals(replacement.first, mode)
+                assertTrue(source.closed)
+                source = replacement.second
+                val timestamp = 210000L + index * 200000L
+                source.timestamps.add(timestamp)
+                val frame = frames.next()
+                assertEquals(frame.seq, ((index + 1) * 20).toUInt())
+                assertEquals(frame.timestampUs, timestamp.toULong())
+            }
+            for ((index, mode) in listOf(0, 1, 3).withIndex()) {
+                aec.select(mode.toUByte())
+                source.timestamps.add(420000L + index * 10000L)
+                assertEquals(frames.next().seq, (41 + index).toUInt())
+                assertTrue(opened.isEmpty())
+            }
+            assertEquals(configs, 1)
+        } finally { mic.stop("disabled"); aec.close() }
+    }
     private fun <Item> LinkedBlockingQueue<Item>.next(): Item = checkNotNull(poll(2, TimeUnit.SECONDS))
+
+    @Test fun failedOpensUseSilencedBackoff() {
+        val delays = LinkedBlockingQueue<Long>()
+        val input = GatedSource()
+        var attempts = 0
+        val frames = LinkedBlockingQueue<Frame>()
+        val mic = MicStreamer({ if (++attempts < 3) error("open failed") else input }, ::FakeEncoder,
+            waitMs = { _, delay -> delays.add(delay) })
+        try {
+            mic.enable({}, frames::add)
+            input.timestamps.add(10000)
+            assertEquals(frames.next().seq, 0u)
+            assertEquals(delays.toList(), listOf(250L, 500L))
+        } finally { mic.stop("disabled") }
+    }
 
     private class ProbeSource(val status: () -> Boolean?, val sample: (Int) -> Short) : PcmSource {
         var reads = 0

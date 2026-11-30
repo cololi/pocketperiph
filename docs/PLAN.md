@@ -67,7 +67,7 @@ Turn an idle Android phone into a microphone and speaker for Windows, macOS and 
 | 015 android Wi-Fi: NSD discovery, pairing UI, USB/Wi-Fi switching | `task/015-android-wifi` | 014 | merged; device test pending |
 | 018 Wi-Fi audio: low-latency Wi-Fi lock, adaptive jitter buffer | `task/018-wifi-audio-jitter` | 015 | done |
 | 019 macOS + Windows device backends (cpal: BlackHole, VB-CABLE, WASAPI loopback) | `task/019-desktop-device-backends` | — | merged; BlackHole/VB-CABLE untested on real virtual devices |
-| 020 capture source per AEC mode, latency breakdown + reduction | `task/020-capture-source-and-latency` | 011 | in progress |
+| 020 capture source per AEC mode, latency breakdown + reduction | `task/020-capture-source-and-latency` | 011 | done |
 | 017 desktop Wi-Fi security hardening (S1-S7 in SECURITY-TODO.md) | `task/017-wifi-hardening` | 014 | deferred by owner |
 
 ## Risks
@@ -99,6 +99,8 @@ Turn an idle Android phone into a microphone and speaker for Windows, macOS and 
 
 (newest first)
 
+- 2026-11-30: macOS end-to-end with BlackHole (USB): phone mic -> BlackHole 2ch recorded by ffmpeg (as a call app would), 0 lost; BlackHole 16ch -> phone speaker, 0 silent frames. Requires the app to be foregrounded when the mic FGS starts (background start -> Android silences capture): docked-mode work.
+- 2026-11-30: Task 020 on device (USB): one-way mic 50.4 ms, speaker 44.8 ms (criterion 5 USB <= 80 ms met), acoustic loop 114-118 ms; AudioTrack 576 frames after 2 start-up underruns. measure-aec (phone volume 13): mode 3 (AEC3 only) ERLE >= 37.7 dB (noise-floor limited), mode 1 (AEC3+NS+AGC2) 10.6 dB because AGC2 amplifies residual echo, mode 2 (vendor) 19.6 dB. Double talk not evaluated (near-end SNR 8.5 dB; Mac headphone-jack output too quiet at the phone). -> task 021 (AGC tuning, near-end device option).
 - 2026-11-30: Latency root cause (dumpsys media.audio_flinger on the Xiaomi + code audit): our AudioTrack is on the FAST path but its buffer is 3844 frames (80 ms) and kept full by WRITE_BLOCKING -> 101 ms output latency; capture (VOICE_COMMUNICATION, VOIP_TX) 10 ms. Phone loop ~110-125 ms, matching the WebRTC delay. The 530 ms measure-aec figure was most likely a spurious correlation peak (vendor AEC removed the mode-0 echo). Estimated one-way: speaker ~170-180 ms (over budget: AudioTrack 80+20, phone jitter 60-70), mic ~65-80 ms. Fix in task 020: AudioTrack ~2 bursts, lower USB jitter target, unprocessed capture for modes 0/1/3.
 - 2026-11-30: 10 min Wi-Fi soak (screen off, latest main): mic 61056 frames 0 lost, speaker 0 dropped on desktop / 8 lost on phone, RTT max 27.9 ms; Mac->phone ping 3000/3000, max 147 ms, no stall. The ~2 s stalls of the 30 min run did not recur (not conclusive).
 - 2026-11-30: First measure-aec on device (USB, Mac): mode-0 echo found ~530 ms after send, correlation 0.17-0.22; capture always VOICE_COMMUNICATION (vendor AEC/NS even in mode 0, WebRTC stacked on vendor AEC in modes 1/3). Loop latency far above the criterion-5 budget -> task 020.

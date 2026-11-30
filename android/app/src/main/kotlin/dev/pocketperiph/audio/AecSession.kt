@@ -9,14 +9,15 @@ internal class AecSession(
     private val log: (String) -> Unit,
     private val clockUs: () -> Long = { System.nanoTime() / 1000 }
 ) {
-    @Volatile private var mode = 1
+    @Volatile var mode = 1
+        private set
     private var closed = false
     @Synchronized fun close() { closed = true; echo.close() }
     init { log("aec mode=1") }
     fun select(value: UByte) {
         if (value.toInt() in 0..3) { mode = value.toInt(); log("aec mode=$mode") }
     }
-    fun capture(input: PcmSource): (ShortArray, Long) -> Unit {
+    fun capture(input: PcmSource, recorderMode: Int? = null): (ShortArray, Long) -> Unit {
         var applied = -1
         var effective = 0
         fun applyMode(current: Int) {
@@ -31,13 +32,14 @@ internal class AecSession(
             if (current == 1 || current == 3) echo.configure(current == 1, current == 1)
             applied = current
         }
-        synchronized(this) { if (!closed) applyMode(mode) }
+        synchronized(this) { if (!closed) applyMode(recorderMode ?: mode) }
         var lastReport = clockUs()
         var lastLog = lastReport
         var hint = 0
         return { frame, timestamp -> synchronized(this) {
             if (closed) return@synchronized
             val current = mode
+            if (recorderMode != null && (current == 2) != (recorderMode == 2)) return@synchronized
             applyMode(current)
             val now = clockUs()
             val due = now - lastReport >= 1_000_000
