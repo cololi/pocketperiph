@@ -64,10 +64,12 @@ Turn an idle Android phone into a microphone and speaker for Windows, macOS and 
 | --- | --- | --- | --- |
 | Wi-Fi transport spec (PROTOCOL.md) | lead | — | done |
 | 014 secure crate + desktop Wi-Fi/mDNS/pairing + Android JNI build | `task/014-secure-wifi-desktop` | — | in progress |
-| 015 android Wi-Fi: NSD discovery, pairing UI, USB/Wi-Fi switching | `task/015-android-wifi` | 014 | todo |
+| 015 android Wi-Fi: NSD discovery, pairing UI, USB/Wi-Fi switching | `task/015-android-wifi` | 014 | in progress |
+| 017 desktop Wi-Fi security hardening (S1-S7 in SECURITY-TODO.md) | `task/017-wifi-hardening` | 014 | deferred by owner |
 
 ## Risks
 
+- Known, deferred security issues in the desktop Wi-Fi transport and control channel: see `docs/SECURITY-TODO.md` (S1-S7). PROTOCOL.md describes the hardened behaviour; the code does not implement it until task 017.
 - Android 14+ "while-in-use" rules: a microphone foreground service started from the background (adb shell, boot) may be refused or get silenced audio. M1 phone test checks this on the Xiaomi; the answer shapes docked mode (criterion 8, M5).
 - Clock drift between phone and PC audio clocks: M1 only drops/inserts at the sink ring buffer; proper drift resampling is M5.
 
@@ -94,6 +96,7 @@ Turn an idle Android phone into a microphone and speaker for Windows, macOS and 
 
 (newest first)
 
+- 2026-11-30: Owner asked to stop the 014 security fix round and record the issues for later. Worker stopped (no partial changes kept); issues S1-S7 recorded in `docs/SECURITY-TODO.md`; 014 merges as reviewed.
 - 2026-11-30: M1 done (except a real call app, which needs a Linux desktop). Phone (screen off, service started from adb) -> USB -> daemon in a Linux container -> "PocketPeriph Microphone" PipeWire source -> `pw-record`: mic enabled 10 s after service start when the recorder opened the source, real room audio -34 to -40 dBFS, 494 packets, 0 lost, 0 late, jitter buffer 20-40 ms; mic turned off within 1 s after the recorder exited. Android audio service reports the capture as not silenced. Enable latency about 0.8 s (1 s consumer poll + capture start).
 
 - 2026-11-30: Phone -> Linux PipeWire test (OrbStack container): phone connects to the daemon in Linux, but the mic is refused: Android 15 rejects promoting the FGS to type microphone when the desktop enables it seconds after the service started (`requires ... eligible state`). Earlier success was inside the short exemption window after the adb start. Task 012: take the microphone FGS type at service start and keep it; STREAM_CONTROL only starts/stops AudioRecord. (Review of 005 had raised this; its verifier set it aside because the brief prescribed late promotion. The brief was wrong.)
