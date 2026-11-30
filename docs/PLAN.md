@@ -35,6 +35,23 @@ Turn an idle Android phone into a microphone and speaker for Windows, macOS and 
 | USB smoke test on a real phone | lead | 002, 003, 004 | passed |
 | 004 android-headless-start | `task/004-android-headless-start` | — | merged |
 
+## M1 tasks
+
+| Task | Branch | Depends on | Status |
+| --- | --- | --- | --- |
+| STREAM_CONTROL in protocol, MicSink interface | lead | — | done |
+| 005 android-mic | `task/005-android-mic` | — | in progress |
+| 006 desktop-mic-pipeline | `task/006-desktop-mic-pipeline` | — | in progress |
+| 007 desktop-pipewire-source | `task/007-desktop-pipewire-source` | — | in progress |
+| CI: libpipewire on Linux runner | lead | 007 | todo |
+| Real phone -> PipeWire source in a Linux container (OrbStack) | lead | 005-007 | todo |
+| Real call app on a Linux desktop | owner | all | todo (needs a Linux machine) |
+
+## Risks
+
+- Android 14+ "while-in-use" rules: a microphone foreground service started from the background (adb shell, boot) may be refused or get silenced audio. M1 phone test checks this on the Xiaomi; the answer shapes docked mode (criterion 8, M5).
+- Clock drift between phone and PC audio clocks: M1 only drops/inserts at the sink ring buffer; proper drift resampling is M5.
+
 ## Decisions log
 
 - 2026-11-29: Desktop listens, phone dials. USB uses `adb reverse tcp:47800 tcp:47800`, so the phone always connects to `127.0.0.1:47800`. Keeps the phone side identical for USB; Wi-Fi direction is decided in M3.
@@ -42,6 +59,11 @@ Turn an idle Android phone into a microphone and speaker for Windows, macOS and 
 - 2026-11-29: Kotlin keeps its own protocol implementation (no Rust via JNI for M0); both are held to `proto/vectors.json`.
 - 2026-11-29: Workers do not commit. The lead reviews the working-tree diff in each worktree, commits it on the task branch, and squash-merges into `main`.
 - 2026-11-29: Test phone: Xiaomi 23076RA4BC, Android 15 (API 35). Android build uses Homebrew openjdk@17 via `JAVA_HOME`; nothing installed system-wide.
+
+- 2026-11-30: Protocol v1 gains STREAM_CONTROL (0x07): audio channels start off; the audio receiver enables/disables them. Desktop disables the mic when no app reads the virtual mic, so the phone mic is not hot all the time. `seq` restarts at 0 after each STREAM_CONFIG.
+- 2026-11-30: Opus on the phone via libopus 1.5.2 built with the NDK (not MediaCodec), so 10 ms frames, FEC and settings are under our control; the same JNI library will host WebRTC AEC in M2.
+- 2026-11-30: Desktop mic pipeline is push-based: a 10 ms playout clock writes one frame per tick into a MicSink; pulled backends (PipeWire) keep a 100 ms ring. Jitter target 40 ms, cap 120 ms, FEC then PLC then silence.
+- 2026-11-30: Linux tested on the Mac in an OrbStack container running PipeWire; the phone reaches it through `adb reverse` on the Mac plus a published port.
 
 ## Log
 
