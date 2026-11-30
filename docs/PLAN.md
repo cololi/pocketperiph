@@ -43,9 +43,9 @@ Turn an idle Android phone into a microphone and speaker for Windows, macOS and 
 | 005 android-mic | `task/005-android-mic` | — | merged |
 | 006 desktop-mic-pipeline | `task/006-desktop-mic-pipeline` | — | merged |
 | 007 desktop-pipewire-source | `task/007-desktop-pipewire-source` | — | merged |
-| 012 android-mic-fgs-early | `task/012-android-mic-fgs-early` | — | in progress |
+| 012 android-mic-fgs-early | `task/012-android-mic-fgs-early` | — | merged |
 | CI: libpipewire on Linux runner + container test job | lead | 007 | done |
-| Real phone -> PipeWire source in a Linux container (OrbStack) | lead | 005-007 | todo |
+| Real phone -> PipeWire source in a Linux container (OrbStack) | lead | 005-007, 012 | passed |
 | Real call app on a Linux desktop | owner | all | todo (needs a Linux machine) |
 
 ## M2 tasks
@@ -82,6 +82,8 @@ Turn an idle Android phone into a microphone and speaker for Windows, macOS and 
 ## Log
 
 (newest first)
+
+- 2026-11-30: M1 done (except a real call app, which needs a Linux desktop). Phone (screen off, service started from adb) -> USB -> daemon in a Linux container -> "PocketPeriph Microphone" PipeWire source -> `pw-record`: mic enabled 10 s after service start when the recorder opened the source, real room audio -34 to -40 dBFS, 494 packets, 0 lost, 0 late, jitter buffer 20-40 ms; mic turned off within 1 s after the recorder exited. Android audio service reports the capture as not silenced. Enable latency about 0.8 s (1 s consumer poll + capture start).
 
 - 2026-11-30: Phone -> Linux PipeWire test (OrbStack container): phone connects to the daemon in Linux, but the mic is refused: Android 15 rejects promoting the FGS to type microphone when the desktop enables it seconds after the service started (`requires ... eligible state`). Earlier success was inside the short exemption window after the adb start. Task 012: take the microphone FGS type at service start and keep it; STREAM_CONTROL only starts/stops AudioRecord. (Review of 005 had raised this; its verifier set it aside because the brief prescribed late promotion. The brief was wrong.)
 - 2026-11-30: MIUI re-applies its battery restriction (RUN_ANY_IN_BACKGROUND=ignore) after an app update. Re-set via appops and added the app to the doze whitelist (`cmd deviceidle whitelist +dev.pocketperiph`). M5 needs an in-app flow that sends the user to battery settings ("No restrictions") and MIUI Autostart.
