@@ -31,8 +31,8 @@ class ConnectionService : Service() {
         { checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED },
         ::updateForeground, { Log.i("PocketPeriph", it) })
     private var destroyed = false
-    private val mic = MicStreamer({ ensureCaptureAllowed(); AndroidPcmSource() }, ::OpusEncoder,
-        { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }, { Log.i("PocketPeriph", it) })
+    private val mic = MicStreamer(::AndroidPcmSource, ::OpusEncoder,
+        { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }, { Log.i("PocketPeriph", it) }, ::ensureCaptureAllowed)
     private val link = Connection("127.0.0.1", 47800, Build.MODEL, mic) { Log.i("PocketPeriph", it) }
 
     override fun onCreate() {
@@ -61,9 +61,9 @@ class ConnectionService : Service() {
         startForeground(ID, notice, types)
     }
 
-    @Synchronized private fun ensureCaptureAllowed() {
+    @Synchronized private fun ensureCaptureAllowed(): Long {
         check(!destroyed) { "service stopped" }
-        foreground.requireMic()
+        return foreground.requireMic()
     }
 
     @Synchronized override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {

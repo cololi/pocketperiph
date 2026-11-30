@@ -18,7 +18,32 @@ class SpeakerJitterTest {
         jitter.offer(3u)
         for (seq in 0u..3u) expectPacket(jitter, seq)
         jitter.offer(1u)
-        assertEquals(jitter.stats(), "speaker stats recv=5 lost=0 late=1 fec=0 plc=0 buffer_ms=0 resync=0")
+        assertEquals(jitter.stats(), "speaker stats recv=5 lost=0 late=1 fec=0 plc=0 buffer_ms=0 trimmed=0 resync=0")
+    }
+
+    @Test fun trimsOnlySustainedBacklog() {
+        val jitter = SpeakerJitter()
+        for (seq in 0u..9u) jitter.offer(seq)
+        for (seq in 0u..98u) {
+            jitter.offer(seq + 10u)
+            expectPacket(jitter, seq)
+        }
+        assertTrue(jitter.stats().contains("buffer_ms=100 trimmed=0"))
+        jitter.offer(109u)
+        expectPacket(jitter, 99u)
+        assertTrue(jitter.stats().contains("buffer_ms=40 trimmed=6"))
+        expectPacket(jitter, 106u)
+    }
+
+    @Test fun shortSpikeDrainsWithoutTrim() {
+        val jitter = SpeakerJitter()
+        for (seq in 0u..9u) jitter.offer(seq)
+        for (seq in 0u..89u) {
+            jitter.offer(seq + 10u)
+            expectPacket(jitter, seq)
+        }
+        for (seq in 90u..99u) expectPacket(jitter, seq)
+        assertTrue(jitter.stats().contains("buffer_ms=0 trimmed=0"))
     }
 
     @Test fun preRollReorderAndWrap() {

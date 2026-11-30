@@ -63,6 +63,8 @@ class AndroidPcmSource @SuppressLint("MissingPermission") constructor() : PcmSou
         position += samples.size
         return captureTimestampUs(previousUs, readReturnUs, buffered, hardwareUs).also { previousUs = it }
     }
+    override fun clientSilenced() = record.activeRecordingConfiguration?.isClientSilenced
+
     override fun stop() {
         stopping = true
         record.stop()

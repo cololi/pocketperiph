@@ -47,6 +47,76 @@ class StuckSource : PcmSource {
 class MicStreamerTest {
     private fun <Item> LinkedBlockingQueue<Item>.next(): Item = checkNotNull(poll(2, TimeUnit.SECONDS))
 
+    private class ProbeSource(val status: () -> Boolean?, val sample: (Int) -> Short) : PcmSource {
+        var reads = 0
+        var stopped = false
+        var closed = false
+        override fun clientSilenced() = status()
+        override fun read(samples: ShortArray): Long {
+            samples.fill(sample(++reads))
+            return reads.toLong() * FRAME_US
+        }
+        override fun stop() { stopped = true }
+        override fun close() { closed = true }
+    }
+
+    @Test fun silencedRecordersBackOffWithoutRestartingStream() {
+        var now = 0L
+        val foreground = MicForegroundPolicy(true, { true }, {}, {}, { now })
+        foreground.start()
+        now = 130
+        var checks = 0
+        val first = ProbeSource({ ++checks > 1 }) { 1 }
+        val failures = listOf(first) + List(4) { ProbeSource({ true }) { error("silenced read") } }
+        val healthy = GatedSource()
+        val sources = ArrayDeque(failures + healthy)
+        val delays = mutableListOf<Long>()
+        val logs = LinkedBlockingQueue<String>()
+        val frames = LinkedBlockingQueue<Frame>()
+        var configs = 0
+        var encoders = 0
+        var firstStart = -1L
+        val mic = MicStreamer({
+            if (firstStart < 0) firstStart = now
+            sources.removeFirst()
+        }, { encoders++; FakeEncoder() }, log = logs::add, startDelayMs = foreground::requireMic,
+            waitMs = { _, delay -> delays.add(delay); now += delay })
+        try {
+            healthy.timestamps.add(999L)
+            mic.enable({ configs++ }, frames::add)
+            repeat(100) { assertEquals(frames.next().seq, it.toUInt()) }
+            assertEquals(firstStart, 500L)
+            assertEquals(delays, listOf(370L, 250L, 500L, 1000L, 2000L, 2000L))
+            assertEquals(logs.count { it == "mic warning=silenced" }, 5)
+            assertTrue(logs.contains("mic recovered after 5 retries"))
+            assertTrue(failures.all { it.stopped && it.closed })
+            assertEquals(configs, 1)
+            assertEquals(encoders, 1)
+        } finally { mic.stop("disabled") }
+    }
+
+    @Test fun fallbackNeedsConsecutiveZerosAndUnknownStatus() {
+        for (status in listOf(null, false)) {
+            val first = ProbeSource({ status }) { if (it == 100) 1 else 0 }
+            val healthy = GatedSource()
+            val sources = ArrayDeque(listOf(first, healthy))
+            val logs = LinkedBlockingQueue<String>()
+            val finished = CountDownLatch(1)
+            val mic = MicStreamer({ sources.removeFirst() }, ::FakeEncoder, log = logs::add, waitMs = { _, _ -> })
+            try {
+                healthy.timestamps.add(789L)
+                mic.enable({}, { frame -> if (frame.seq == 199u) {
+                    finished.countDown()
+                    error("end test")
+                } })
+                assertTrue(finished.await(2, TimeUnit.SECONDS))
+                assertEquals(first.reads, 200)
+                assertEquals(logs.contains("mic warning=silenced"), status == null)
+                assertEquals(logs.contains("mic recovered after 1 retries"), status == null)
+            } finally { mic.stop("disabled") }
+        }
+    }
+
     @Test(timeOut = 6000) fun stuckReaderDoesNotOwnNextCapture() {
         val stuck = StuckSource()
         val next = GatedSource()
