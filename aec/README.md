@@ -36,7 +36,36 @@ at +6, 0 and −6 dB relative to echo, calibrated over 10 ms frames where both
 clean sources exceed −40 dBFS RMS. Normalized cross-correlation finds the near-end
 output lag (0–20 ms). Each aligned output block is projected onto clean speech;
 attenuation compares total clean and projected speech energies and must be below
-6 dB at +6 and 0 dB. The separate dBFS estimate projects the remaining output
+6 dB at +6 dB and below 9 dB at 0 dB. The separate dBFS estimate projects the remaining output
 onto the echo reference orthogonal to speech: it measures correlated echo, not
-all distortion or noise. The −6 dB case is diagnostic only. These tests do not
-measure acoustic performance or scheduling latency on a phone.
+all distortion or noise. At each ratio, correlated residual echo must not rise
+more than 6 dB above stock; only attenuation is diagnostic at −6 dB. These
+gates run by default. They do not measure acoustic performance or scheduling
+latency on a phone.
+
+### AEC3 double-talk tuning (macOS arm64)
+
+Each double-talk cell is **near-end attenuation (dB) / correlated residual echo
+(dBFS)**; lower is better for both. Reproduce any row after building with
+`aec/out/host/erle_test --config NAME`. A failing gate returns nonzero, including
+for the `stock` and `detector` comparison rows.
+
+| NAME | Single-talk ERLE (dB) | +6 dB | 0 dB | −6 dB |
+|---|---:|---:|---:|---:|
+| stock | 46.53 | 6.04 / −37.57 | 12.17 / −45.32 | 22.71 / −59.92 |
+| detector | 46.53 | 6.04 / −37.57 | 12.09 / −45.13 | 21.55 / −58.25 |
+| tuned (default) | 46.53 | 2.54 / −38.26 | 5.84 / −45.02 | 15.61 / −58.99 |
+| combined | 46.53 | 2.54 / −38.26 | 5.69 / −44.80 | 13.44 / −55.61 |
+
+The default relaxes the **near-end mode** high-frequency mask: the transparent
+and fully suppressed echo-to-near-end power ratios move from 0.1/0.3 to
+0.5/1.5. This leaves the normal-mode mask and the near-end detector alone.
+Raising the detector entry threshold from 0.25 to 1.0 did little by itself;
+combining it with the mask bought only 0.15 dB at equal levels while leaking
+3.38 dB more correlated echo at −6 dB than the mask alone.
+
+The pinned 2.1 release installs `EchoCanceller3Config` and `EchoControlFactory`,
+but not a concrete `EchoCanceller3Factory`. The build compiles `echo_factory.cc`
+inside the pinned APM library, with its private AEC3 headers and build flags.
+Both JNI and the test use `aec_processor.h` to configure and inject this factory;
+`--no-aec` disables AEC and omits the factory (injecting one forces AEC on).

@@ -16,6 +16,7 @@ NAME = 'webrtc-audio-processing-2.1'
 HASH = 'ae9302824b2038d394f10213cab05312c564a038434269f11dbf68f511f9f9fe'
 URL = 'https://gstreamer.freedesktop.org/src/mirror/webrtc-audio-processing/' + NAME + '.tar.xz'
 SOURCE = CACHE / NAME
+FACTORY = ROOT / 'echo_factory.cc'
 ABIS = {'arm64-v8a': ('aarch64', 'aarch64-linux-android'),
         'armeabi-v7a': ('arm', 'armv7a-linux-androideabi'),
         'x86_64': ('x86_64', 'x86_64-linux-android')}
@@ -39,12 +40,22 @@ def prepare():
     if not (SOURCE / '.verified').exists():
         run('tar', 'xf', archive, '-C', CACHE)
         (SOURCE / '.verified').touch()
+    module = SOURCE / 'webrtc/modules/audio_processing'
+    shutil.copyfile(FACTORY, module / FACTORY.name)
+    manifest = module / 'meson.build'
+    sources = manifest.read_text()
+    anchor = "  'aec3/echo_canceller3.cc',"
+    if FACTORY.name not in sources:
+        if sources.count(anchor) != 1:
+            sys.exit('Unexpected AEC3 source manifest')
+        manifest.write_text(sources.replace(anchor, anchor + f"\n  '{FACTORY.name}',"))
 
 
 def build(target, extra):
     out = ROOT / 'out' / target
     stamp = out / '.built'
     fingerprint = HASH + hashlib.sha256(Path(__file__).read_bytes()).hexdigest() + platform.machine()
+    fingerprint += hashlib.sha256(FACTORY.read_bytes()).hexdigest()
     if stamp.exists() and stamp.read_text() == fingerprint and (out / 'lib/libwebrtc-audio-processing-2.a').exists():
         return out
     work = CACHE / ('build-' + target.replace('/', '-'))

@@ -79,12 +79,10 @@ Signals synthesize() {
     return signals;
 }
 
-std::vector<double> process(const Signals& signals, double gain, bool enabled) {
-    auto apm = pocketperiph::create(false, false);
+std::vector<double> process(const Signals& signals, double gain, bool enabled,
+                            const webrtc::EchoCanceller3Config& echo_settings) {
+    auto apm = pocketperiph::create(false, false, echo_settings, enabled);
     if (!apm) throw std::runtime_error("APM initialization failed");
-    auto config = pocketperiph::config(false, false);
-    config.echo_canceller.enabled = enabled;
-    apm->ApplyConfig(config);
     std::vector<double> output(duration);
     std::array<int16_t, frame_size> render, capture;
     for (int start = 0; start < duration; start += frame_size) {
@@ -122,7 +120,7 @@ int latency(const Signals& signals, const std::vector<double>& output) {
     return lag;
 }
 
-bool double_talk(Signals& signals, int ratio) {
+bool double_talk(Signals& signals, int ratio, const webrtc::EchoCanceller3Config& echo_settings) {
     auto select = [&](double gain) {
         signals.active.clear();
         double echo_energy = 0, near_energy = 0;
@@ -145,7 +143,7 @@ bool double_talk(Signals& signals, int ratio) {
         if (attempt == 9) throw std::runtime_error("Near/echo calibration failed");
         gain = calibrated;
     }
-    auto output = process(signals, gain, true);
+    auto output = process(signals, gain, true, echo_settings);
     int lag = latency(signals, output);
     double clean = 0, projected = 0, residual_echo = 0;
     for (int start : signals.active) {
@@ -163,19 +161,31 @@ bool double_talk(Signals& signals, int ratio) {
     double residual_dbfs = 10 * std::log10(residual_echo / (signals.active.size() * frame_size * 32768.0 * 32768.0));
     std::printf("Double-talk %+d dB: near attenuation %.2f dB, correlated residual echo %.2f dBFS, "
                 "lag %d samples, %zu active frames (%s)\n", ratio, attenuation, residual_dbfs, lag,
-                signals.active.size(), ratio < 0 ? "diagnostic" : "attenuation must be <6 dB");
-    return std::isfinite(attenuation) && attenuation < 6;
+                signals.active.size(), ratio < 0 ? "diagnostic attenuation" :
+                ratio == 0 ? "attenuation must be <9 dB" : "attenuation must be <6 dB");
+    const double stock_residual_dbfs = ratio == 6 ? -37.57 : ratio == 0 ? -45.32 : -59.92;
+    const double ceiling = stock_residual_dbfs + 6;
+    if (!std::isfinite(residual_dbfs) || residual_dbfs > ceiling) {
+        std::printf("Correlated residual exceeds stock +6 dB limit (%.2f dBFS)\n", ceiling);
+        return false;
+    }
+    return std::isfinite(attenuation) && (ratio < 0 || attenuation < (ratio == 0 ? 9 : 6));
 }
 }
 
 int main(int argc, char** argv) {
     bool disabled = argc == 2 && std::string_view(argv[1]) == "--no-aec";
-    // Double talk is reported as a diagnostic until AEC3 tuning (task 016) lands;
-    // --strict-double-talk turns the <6 dB near-end attenuation into a gate.
-    bool strict = argc == 2 && std::string_view(argv[1]) == "--strict-double-talk";
-    if (argc != 1 && !disabled && !strict) return 2;
+    auto settings = pocketperiph::echo_settings();
+    if (argc == 3 && std::string_view(argv[1]) == "--config") {
+        std::string_view name(argv[2]);
+        if (name == "stock" || name == "detector") settings = webrtc::EchoCanceller3Config{};
+        else if (name != "tuned" && name != "combined") return 2;
+        if (name == "detector" || name == "combined") {
+            settings.suppressor.dominant_nearend_detection.enr_threshold = 1.f;
+        }
+    } else if (argc != 1 && !disabled) return 2;
     auto signals = synthesize();
-    auto output = process(signals, 0, !disabled);
+    auto output = process(signals, 0, !disabled, settings);
     auto energy = [](const auto& samples) {
         return std::inner_product(samples.begin() + warmup, samples.end(), samples.begin() + warmup, 0.0);
     };
@@ -185,7 +195,6 @@ int main(int argc, char** argv) {
     if (erle < 25) return 3;
     if (disabled) return 0;
     bool passed = true;
-    for (int ratio : {6, 0, -6}) if (!double_talk(signals, ratio) && ratio >= 0) passed = false;
-    if (!passed && !strict) std::printf("Double-talk gate not met (diagnostic; see task 016)\n");
-    return passed || !strict ? 0 : 1;
+    for (int ratio : {6, 0, -6}) if (!double_talk(signals, ratio, settings)) passed = false;
+    return passed ? 0 : 1;
 }

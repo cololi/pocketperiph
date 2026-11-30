@@ -1,6 +1,7 @@
 #pragma once
 
 #include "api/audio/audio_processing.h"
+#include "api/audio/echo_canceller3_config.h"
 
 namespace pocketperiph {
 constexpr int frame_size = 480;
@@ -18,8 +19,22 @@ inline webrtc::AudioProcessing::Config config(bool ns, bool agc) {
     return settings;
 }
 
-inline rtc::scoped_refptr<webrtc::AudioProcessing> create(bool ns, bool agc) {
-    auto apm = webrtc::AudioProcessingBuilder().SetConfig(config(ns, agc)).Create();
+std::unique_ptr<webrtc::EchoControlFactory> echo_factory(const webrtc::EchoCanceller3Config& settings);
+
+inline webrtc::EchoCanceller3Config echo_settings() {
+    webrtc::EchoCanceller3Config settings;
+    settings.suppressor.nearend_tuning.mask_hf.enr_transparent = .5f;
+    settings.suppressor.nearend_tuning.mask_hf.enr_suppress = 1.5f;
+    return settings;
+}
+
+inline rtc::scoped_refptr<webrtc::AudioProcessing> create(bool ns, bool agc,
+        const webrtc::EchoCanceller3Config& echo = echo_settings(), bool enabled = true) {
+    auto settings = config(ns, agc);
+    settings.echo_canceller.enabled = enabled;
+    webrtc::AudioProcessingBuilder builder;
+    if (enabled) builder.SetEchoControlFactory(echo_factory(echo));
+    auto apm = builder.SetConfig(settings).Create();
     webrtc::ProcessingConfig layout;
     for (auto& direction : layout.streams) direction = stream;
     if (!apm || apm->Initialize(layout) != 0) return nullptr;
