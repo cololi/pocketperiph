@@ -65,6 +65,7 @@ Turn an idle Android phone into a microphone and speaker for Windows, macOS and 
 | Wi-Fi transport spec (PROTOCOL.md) | lead | — | done |
 | 014 secure crate + desktop Wi-Fi/mDNS/pairing + Android JNI build | `task/014-secure-wifi-desktop` | — | done (S1-S7 deferred) |
 | 015 android Wi-Fi: NSD discovery, pairing UI, USB/Wi-Fi switching | `task/015-android-wifi` | 014 | merged; device test pending |
+| 018 Wi-Fi audio: low-latency Wi-Fi lock, adaptive jitter buffer | `task/018-wifi-audio-jitter` | 015 | in progress |
 | 017 desktop Wi-Fi security hardening (S1-S7 in SECURITY-TODO.md) | `task/017-wifi-hardening` | 014 | deferred by owner |
 
 ## Risks
@@ -96,6 +97,7 @@ Turn an idle Android phone into a microphone and speaker for Windows, macOS and 
 
 (newest first)
 
+- 2026-11-30: M3 device test (Xiaomi on home Wi-Fi, desktop daemon on the Mac). Pairing with the 6-digit code works after fixing mDNS (desktop advertised loopback/link-local/OrbStack bridge addresses; phone picked an unreachable one). Wi-Fi auto-connect after service start 1.24-1.40 s (3 runs). Wi-Fi off 5 s then on: reconnected 4.55 s after enabling (Wi-Fi association included; 0.8 s from rediscovery). Wi-Fi -> USB (adb reverse appears) 0.65 s, mic gap ~110 ms. USB unplug (adb reconnect) -> Wi-Fi 1.50 s. Wi-Fi quality: RTT median 5 ms, p95 105 ms, max 146 ms; fixed 40 ms jitter buffer conceals ~12 % of mic frames -> task 018. USB mic: 0 lost.
 - 2026-11-30: Owner asked to stop the 014 security fix round and record the issues for later. Worker stopped (no partial changes kept); issues S1-S7 recorded in `docs/SECURITY-TODO.md`; 014 merges as reviewed.
 - 2026-11-30: M1 done (except a real call app, which needs a Linux desktop). Phone (screen off, service started from adb) -> USB -> daemon in a Linux container -> "PocketPeriph Microphone" PipeWire source -> `pw-record`: mic enabled 10 s after service start when the recorder opened the source, real room audio -34 to -40 dBFS, 494 packets, 0 lost, 0 late, jitter buffer 20-40 ms; mic turned off within 1 s after the recorder exited. Android audio service reports the capture as not silenced. Enable latency about 0.8 s (1 s consumer poll + capture start).
 
