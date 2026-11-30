@@ -7,7 +7,10 @@ version.workspace = true
 [features]
 default = ["pipewire"]
 # PipeWire virtual microphone on Linux. Needs libpipewire-0.3-dev and libclang to build.
-pipewire = []
+pipewire = ["dep:pipewire"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+pipewire = { version = "0.10", features = ["v0_3_50"], optional = true }
 
 [dependencies]
 clap = { version = "4", default-features = false, features = ["derive", "std", "help", "usage", "error-context"] }
