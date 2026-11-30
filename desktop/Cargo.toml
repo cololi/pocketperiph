@@ -15,4 +15,5 @@ ctrlc = "3"
 env_logger = { version = "0.11", default-features = false }
 hostname = "0.4"
 log = "0.4"
+opus = "0.4"
 pocketperiph-proto = { path = "../proto" }

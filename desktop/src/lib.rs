@@ -1,5 +1,8 @@
 mod adb;
 pub mod audio;
+mod mic;
+#[path = "audio/wav.rs"]
+mod wav;
 
 use pocketperiph_proto::{
     ByeReason, Channel, ControlMessage, Frame, FrameDecoder, HelloStatus, Role, MAX_NAME_LEN,
@@ -27,6 +30,7 @@ pub struct Server {
     name: String,
     adb: Option<PathBuf>,
     exit_after_pongs: Option<u64>,
+    mic: Option<mic::Mic>,
 }
 
 impl Server {
@@ -45,11 +49,61 @@ impl Server {
             name,
             adb,
             exit_after_pongs,
+            mic: None,
         })
     }
 
     pub fn port(&self) -> io::Result<u16> {
         Ok(self.listener.local_addr()?.port())
+    }
+
+    pub fn with_mic_sink(mut self, spec: &str, seconds: Option<u64>) -> io::Result<Self> {
+        self.set_mic_sink(spec, seconds)?;
+        Ok(self)
+    }
+
+    pub fn with_default_mic_sink(mut self, seconds: Option<u64>) -> io::Result<Self> {
+        if cfg!(all(target_os = "linux", feature = "pipewire")) {
+            match self.set_mic_sink("pipewire", seconds) {
+                Ok(()) => return Ok(self),
+                Err(error) => log::warn!(
+                    "default PipeWire microphone unavailable: {error}; falling back to none"
+                ),
+            }
+            return self.with_mic_sink("none", None);
+        }
+        self.with_mic_sink("none", seconds)
+    }
+
+    fn set_mic_sink(&mut self, spec: &str, seconds: Option<u64>) -> io::Result<()> {
+        let sink: Box<dyn audio::MicSink> = match spec {
+            "none" if seconds.is_none() => {
+                log::info!("mic sink=none");
+                return Ok(());
+            }
+            "none" => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "mic duration requires a sink",
+                ))
+            }
+            #[cfg(all(target_os = "linux", feature = "pipewire"))]
+            "pipewire" => Box::new(audio::pipewire::PipeWireSource::new(
+                "PocketPeriph Microphone",
+            )?),
+            path if path.starts_with("wav:") && path.len() > 4 => {
+                Box::new(wav::Wav::new(path[4..].as_ref())?)
+            }
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("unavailable mic sink: {spec}"),
+                ))
+            }
+        };
+        log::info!("mic sink={}", sink.name());
+        self.mic = Some(mic::Mic::new(sink, seconds));
+        Ok(())
     }
 
     pub fn run(mut self, shutdown: Arc<AtomicBool>) -> io::Result<u64> {
@@ -60,8 +114,15 @@ impl Server {
             thread::spawn(move || adb::watch(path, port, receiver));
         }
         let mut active: Option<Session> = None;
-        thread::scope(|drains| loop {
-            if shutdown.load(Ordering::Relaxed) {
+        let result = thread::scope(|drains| loop {
+            let mut mic_goal = false;
+            if self.mic.as_ref().is_some_and(mic::Mic::finished) {
+                if let Some(mic) = self.mic.take() {
+                    mic.close()?;
+                    mic_goal = true;
+                }
+            }
+            if shutdown.load(Ordering::Relaxed) || mic_goal {
                 if let Some(mut session) = active.take() {
                     let pongs = session.pongs;
                     session.bye(&self, ByeReason::Shutdown);
@@ -82,10 +143,16 @@ impl Server {
                     }
                     Ok(Progress::Open) => active = Some(session),
                     Ok(Progress::Closed(reason)) => {
+                        if let Some(mic) = &self.mic {
+                            mic.configure(false);
+                        }
                         log::info!("phone disconnected reason={reason}");
                         session.close(drains);
                     }
                     Err(error) => {
+                        if let Some(mic) = &self.mic {
+                            mic.configure(false);
+                        }
                         log::info!("phone disconnected reason={error}");
                         if error.kind() == io::ErrorKind::InvalidData {
                             session.bye(&self, ByeReason::ProtocolError);
@@ -122,7 +189,11 @@ impl Server {
                     thread::sleep(POLL);
                 }
             }
-        })
+        });
+        if let Some(mic) = self.mic.take() {
+            mic.close()?;
+        }
+        result
     }
 
     fn timestamp(&self) -> u64 {
@@ -143,6 +214,8 @@ struct Session {
     pongs: u64,
     last_frame: Instant,
     next_ping: Option<Instant>,
+    mic_demand: bool,
+    mic_requested: bool,
 }
 
 impl Session {
@@ -157,6 +230,8 @@ impl Session {
             pongs: 0,
             last_frame: Instant::now(),
             next_ping: None,
+            mic_demand: false,
+            mic_requested: false,
         })
     }
 
@@ -217,7 +292,34 @@ impl Session {
         });
     }
 
+    fn update_mic(&mut self, server: &Server) -> io::Result<()> {
+        if let Some(mic) = &server.mic {
+            let enable = mic.consumers();
+            if self.mic_demand != enable {
+                self.mic_demand = enable;
+                if self.mic_requested == enable {
+                    return Ok(());
+                }
+                self.mic_requested = enable;
+                if !enable {
+                    mic.configure(false);
+                }
+                self.send(
+                    server,
+                    ControlMessage::StreamControl {
+                        channel: Channel::MicUp,
+                        enable,
+                    },
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     fn step(&mut self, server: &Server) -> io::Result<Progress> {
+        if self.next_ping.is_some() {
+            self.update_mic(server)?;
+        }
         if self.last_frame.elapsed() >= IDLE {
             self.bye(server, ByeReason::Unspecified);
             return Ok(Progress::Closed("timeout".into()));
@@ -254,6 +356,11 @@ impl Session {
         while let Some(frame) = self.decoder.next_frame().map_err(invalid)? {
             self.last_frame = Instant::now();
             if frame.channel != Channel::Control {
+                if frame.channel == Channel::MicUp && self.mic_requested {
+                    if let Some(mic) = &server.mic {
+                        mic.packet(frame.seq, frame.payload);
+                    }
+                }
                 continue;
             }
             match ControlMessage::decode(&frame.payload).map_err(invalid)? {
@@ -274,9 +381,38 @@ impl Session {
                     }
                     self.ack(server, HelloStatus::Ok)?;
                     self.next_ping = Some(Instant::now() + PING_PERIOD);
+                    self.update_mic(server)?;
                     log::info!("phone connected name={name}");
                     if server.exit_after_pongs == Some(0) {
                         return Ok(Progress::Goal);
+                    }
+                }
+                ControlMessage::StreamConfig {
+                    channel: Channel::MicUp,
+                    codec,
+                    sample_rate,
+                    channels,
+                    frame_us,
+                } if self.next_ping.is_some() => {
+                    let valid = codec == pocketperiph_proto::Codec::Opus
+                        && sample_rate == audio::SAMPLE_RATE
+                        && channels == 1
+                        && frame_us == 10000;
+                    if let Some(mic) = &server.mic {
+                        mic.configure(valid && self.mic_requested);
+                    }
+                    if !valid {
+                        self.mic_requested = false;
+                        log::info!("mic error=unsupported config codec={codec:?} sample_rate={sample_rate} channels={channels} frame_us={frame_us}");
+                        self.send(
+                            server,
+                            ControlMessage::StreamControl {
+                                channel: Channel::MicUp,
+                                enable: false,
+                            },
+                        )?;
+                    } else if self.mic_requested {
+                        log::info!("mic stream config ok");
                     }
                 }
                 ControlMessage::Ping { nonce } if self.next_ping.is_some() => self.send(

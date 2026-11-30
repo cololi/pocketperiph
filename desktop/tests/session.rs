@@ -232,3 +232,145 @@ fn reconnect_after_version_mismatch_and_bye() {
     stop.store(true, Ordering::Relaxed);
     assert_eq!(handle.join().unwrap(), 0);
 }
+
+fn mic_session(
+    label: &str,
+    seconds: Option<u64>,
+) -> (
+    Phone,
+    std::path::PathBuf,
+    Arc<AtomicBool>,
+    thread::JoinHandle<u64>,
+) {
+    let path = std::env::temp_dir().join(format!("pp-{label}-{}.wav", std::process::id()));
+    let server = Server::bind(0, "d".repeat(63), None, None).unwrap();
+    let mut phone = Phone::connect(server.port().unwrap());
+    phone.stream.set_nodelay(true).unwrap();
+    phone.hello(PROTOCOL_VERSION);
+    let server = server
+        .with_mic_sink(&format!("wav:{}", path.display()), seconds)
+        .unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let signal = Arc::clone(&stop);
+    let handle = thread::spawn(move || server.run(signal).unwrap());
+    phone.ack(HelloStatus::Ok);
+    assert_eq!(
+        phone.read().1,
+        ControlMessage::StreamControl {
+            channel: Channel::MicUp,
+            enable: true
+        }
+    );
+    (phone, path, stop, handle)
+}
+
+fn config(rate: u32) -> ControlMessage {
+    ControlMessage::StreamConfig {
+        channel: Channel::MicUp,
+        codec: pocketperiph_proto::Codec::Opus,
+        channels: 1,
+        sample_rate: rate,
+        frame_us: 10000,
+    }
+}
+
+#[test]
+fn unsupported_mic_config_disables_capture() {
+    let (mut phone, path, stop, handle) = mic_session("unsupported", None);
+    phone.send(config(44100));
+    assert_eq!(
+        phone.read().1,
+        ControlMessage::StreamControl {
+            channel: Channel::MicUp,
+            enable: false
+        }
+    );
+    stop.store(true, Ordering::Relaxed);
+    drop(phone);
+    handle.join().unwrap();
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn realtime_opus_with_loss_to_wav() {
+    use std::time::Instant;
+    let mut encoder =
+        opus::Encoder::new(48000, opus::Channels::Mono, opus::Application::Voip).unwrap();
+    encoder.set_inband_fec(true).unwrap();
+    encoder.set_packet_loss_perc(2).unwrap();
+    let sine: [f32; 480] =
+        std::array::from_fn(|index| 0.5 * (std::f32::consts::TAU * index as f32 / 48.).sin());
+    let mut loss = [false; 200];
+    let mut seed = 24601u32;
+    while loss.iter().filter(|&&lost| lost).count() < 4 {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        loss[seed as usize % 200] = true;
+    }
+    let (mut phone, path, _, handle) = mic_session("sine", Some(2));
+    phone.send(config(48000));
+    let start = Instant::now();
+    let mut first_packet = None;
+    for (index, lost) in loss.into_iter().enumerate() {
+        let mut packet = [0; 4096];
+        let size = encoder.encode_float(&sine, &mut packet).unwrap();
+        thread::sleep(
+            (start + Duration::from_millis(10 * index as u64))
+                .saturating_duration_since(Instant::now()),
+        );
+        if !lost {
+            let frame = Frame {
+                channel: Channel::MicUp,
+                seq: index as u32,
+                timestamp_us: index as u64 * 10000,
+                payload: packet[..size].to_vec(),
+            };
+            first_packet.get_or_insert_with(Instant::now);
+            phone.stream.write_all(&frame.encode().unwrap()).unwrap();
+        }
+    }
+    loop {
+        match phone.read().1 {
+            ControlMessage::Ping { .. } => (),
+            ControlMessage::Bye {
+                reason: ByeReason::Shutdown,
+            } => break,
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+    let elapsed = first_packet.unwrap().elapsed();
+    assert!(
+        elapsed.abs_diff(Duration::from_millis(2040)) <= Duration::from_millis(100),
+        "first packet to BYE: {elapsed:?}"
+    );
+    drop(phone);
+    handle.join().unwrap();
+    let wav = std::fs::read(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let samples: Vec<_> = wav[44..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| i16::from_le_bytes(*pair) as f64)
+        .collect();
+    let pre_roll = samples
+        .chunks(480)
+        .take_while(|frame| frame.iter().all(|&sample| sample == 0.))
+        .count();
+    assert_eq!(samples.len() - pre_roll * 480, 96000);
+    let power = |hz| {
+        let coeff = 2. * (std::f64::consts::TAU * hz as f64 / 48000.).cos();
+        let (mut prev, mut older) = (0., 0.);
+        for sample in &samples {
+            (prev, older) = (sample + coeff * prev - older, prev);
+        }
+        prev * prev + older * older - coeff * prev * older
+    };
+    assert!(power(1000) > 1e12);
+    assert_eq!(
+        (100..=8000)
+            .step_by(50)
+            .max_by(|left, right| power(*left).total_cmp(&power(*right))),
+        Some(1000)
+    );
+}

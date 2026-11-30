@@ -17,6 +17,10 @@ struct Args {
     no_adb: bool,
     #[arg(long)]
     exit_after_pongs: Option<u64>,
+    #[arg(long, value_name = "none|wav:PATH|pipewire")]
+    mic_sink: Option<String>,
+    #[arg(long)]
+    exit_after_mic_seconds: Option<u64>,
 }
 
 fn default_name() -> std::io::Result<String> {
@@ -53,6 +57,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     });
     let shutdown = Arc::default();
     let server = Server::bind(args.port, name, adb, args.exit_after_pongs)?;
+    let server = match args.mic_sink {
+        Some(spec) => server.with_mic_sink(&spec, args.exit_after_mic_seconds)?,
+        None => server.with_default_mic_sink(args.exit_after_mic_seconds)?,
+    };
     let signal: Arc<std::sync::atomic::AtomicBool> = Arc::clone(&shutdown);
     ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed))?;
     server.run(shutdown)?;
