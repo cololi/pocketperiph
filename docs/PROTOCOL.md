@@ -6,7 +6,7 @@ Owner: lead engineer. Workers must not change this file, `proto/vectors.json`, o
 
 - One TCP byte stream per phone–desktop connection.
 - USB: the desktop listens on `127.0.0.1:47800` and runs `adb -s <serial> reverse tcp:47800 tcp:47800`. The phone dials `127.0.0.1:47800`.
-- Wi-Fi (M3): same frames inside an encrypted channel set up with a one-time pairing code. Defined in M3; not part of M0.
+- Wi-Fi (M3): see "Wi-Fi transport" below. Frames are the same; they travel inside a Noise channel.
 - All integers are big-endian (network order).
 
 ## Frame
@@ -73,3 +73,30 @@ Echo cancellation runs on the phone. The far-end reference is exactly the PCM th
 ## Conformance
 
 `proto/vectors.json` holds byte-exact test vectors. Every implementation (Rust `proto/`, Kotlin in `android/`) must have a unit test that decodes every `valid` vector to the stated fields, re-encodes it to the same bytes, and gets the stated error for every `invalid` vector.
+
+## Wi-Fi transport (M3)
+
+USB stays plaintext: adb is a local cable with its own RSA authentication. Everything on Wi-Fi is encrypted and authenticated.
+
+### Discovery
+- The desktop listens on TCP `47810` on all interfaces (`--wifi-port`) and advertises mDNS service `_pocketperiph._tcp.local.` with TXT records `v=1`, `id=<desktop id>`, `name=<desktop name>`. Desktop id = first 16 hex digits of SHA-256 of its static public key.
+- The phone browses with NsdManager. It connects automatically only to desktops it has paired with (matched by `id`); others are listed in the app for pairing.
+- When both USB and Wi-Fi are available the phone uses USB (`127.0.0.1:47800` through `adb reverse`). While on Wi-Fi it probes USB every 2 s and moves to USB when it appears.
+
+### Framing
+After the preface, every message on the socket is `u16 length` (big-endian) followed by that many bytes. During the handshake the bytes are SPAKE2 or Noise handshake messages; afterwards each is one Noise transport message whose plaintext is one or more complete PocketPeriph frames (the USB format above). Max Noise message 65535 bytes.
+
+### Preface
+The phone (initiator) sends 4 bytes `PPW1` and one byte: `1` pair, `2` reconnect. Anything else: the desktop closes.
+
+### Pairing (`1`)
+1. The user runs `pocketperiphd pair` (or picks "Pair a phone" in the tray). The desktop shows a random 6-digit code, valid 120 s, single use; 5 failed attempts invalidate it.
+2. SPAKE2 over the Ed25519 group with the code as password, identities `pocketperiph-phone` (A, the phone) and `pocketperiph-desktop` (B). Phone sends its SPAKE2 message, desktop answers with its own. Both derive a 32-byte key K. A wrong code gives different keys and step 3 fails; an attacker gets one guess per attempt.
+3. Noise `Noise_XXpsk3_25519_ChaChaPoly_BLAKE2s`, prologue `pocketperiph-pair-v1`, psk = K, phone is initiator. On success each side stores the other's static public key (desktop: in its paired-phones list with the phone's name from HELLO; phone: desktop id, name, static key).
+4. The session continues in transport mode with HELLO as on USB.
+
+### Reconnect (`2`)
+`Noise_IK_25519_ChaChaPoly_BLAKE2s`, prologue `pocketperiph-v1`, phone is initiator and knows the desktop's static key. The desktop accepts only if the phone's static key (revealed in message 1) is in its paired list; otherwise it closes without replying. Then HELLO as on USB.
+
+### Keys
+Static keys are Curve25519, generated on first run. Desktop: `identity.key` and `paired.json` in the platform config dir (`$XDG_CONFIG_HOME/pocketperiph`, `~/Library/Application Support/PocketPeriph`, `%APPDATA%\PocketPeriph`), private key file mode 0600 where supported. Phone: private key wrapped with an Android Keystore AES-GCM key in app-private storage. Unpairing deletes the entry on that side; the other side's later reconnect fails and the app offers to pair again.

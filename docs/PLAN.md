@@ -58,6 +58,14 @@ Turn an idle Android phone into a microphone and speaker for Windows, macOS and 
 | 010 desktop-speaker (PipeWire sink + test sources, sender) | `task/010-desktop-speaker` | 007 merged | in progress |
 | 011 ERLE harness in tools/latency + on-device measurement | `task/011-erle-harness` | 008-010 | todo |
 
+## M3 tasks
+
+| Task | Branch | Depends on | Status |
+| --- | --- | --- | --- |
+| Wi-Fi transport spec (PROTOCOL.md) | lead | — | done |
+| 014 secure crate + desktop Wi-Fi/mDNS/pairing + Android JNI build | `task/014-secure-wifi-desktop` | — | in progress |
+| 015 android Wi-Fi: NSD discovery, pairing UI, USB/Wi-Fi switching | `task/015-android-wifi` | 014 | todo |
+
 ## Risks
 
 - Android 14+ "while-in-use" rules: a microphone foreground service started from the background (adb shell, boot) may be refused or get silenced audio. M1 phone test checks this on the Xiaomi; the answer shapes docked mode (criterion 8, M5).
@@ -78,6 +86,9 @@ Turn an idle Android phone into a microphone and speaker for Windows, macOS and 
 
 - 2026-11-30: M2 echo cancellation: WebRTC APM (AEC3 + NS + AGC2) on the phone, reference = exact PCM handed to AudioTrack (so network jitter is outside the loop). AEC_MODE lets the desktop switch off / WebRTC / platform / AEC-only for measurement; AEC_STATS reports ERLE and delay. Speaker plays with USAGE_MEDIA and never changes the phone's audio mode or routing.
 - 2026-11-30: Owner gave standing autonomy until the app is complete ("don't ask me anything; you can do anything"). Milestone reports continue.
+
+- 2026-11-30: Wi-Fi security: SPAKE2 on the 6-digit code (one guess per attempt, no offline brute force) feeding Noise XXpsk3 for pairing; Noise IK for reconnects. One Rust crate (`secure/`) on both sides, Android via JNI, so there is a single implementation of the crypto. USB stays plaintext (adb is already authenticated).
+- 2026-11-30: Subagent review capacity hit a weekly usage limit; reviews continue with Codex where needed.
 
 ## Log
 
