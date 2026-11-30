@@ -20,6 +20,8 @@ class ProtocolTest {
         "bye" -> ControlMessage.Bye(ByeReason.from(byte("reason")))
         "stream_config" -> ControlMessage.StreamConfig(Channel.from(byte("channel")), Codec.from(byte("codec")), text("sample_rate").toUInt(), byte("channels"), short("frame_us"))
         "unknown" -> ControlMessage.Unknown(byte("msg_type"))
+        "aec_mode" -> ControlMessage.AecMode(byte("mode"))
+        "aec_stats" -> ControlMessage.AecStats(byte("mode"), text("erle_centi_db").toShort(), short("delay_ms"))
         "stream_control" -> ControlMessage.StreamControl(Channel.from(byte("channel")), get("enable").asBoolean)
         else -> error("unhandled vector: $this")
     }

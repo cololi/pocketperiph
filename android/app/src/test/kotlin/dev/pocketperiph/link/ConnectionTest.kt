@@ -51,9 +51,61 @@ class ConnectionTest {
         assertEquals(hello.seq, 0u); assertEquals(hello.channel, Channel.Control)
         assertEquals(ControlMessage.decode(hello.payload), ControlMessage.Hello(1u, Role.Phone, "phone"))
         send(0u, 100u, ControlMessage.HelloAck(HelloStatus.Ok, 1u, Role.Desktop, peer))
+        assertEquals(ControlMessage.decode(readFrame().payload), ControlMessage.StreamControl(Channel.SpeakerDown, true))
     }
     private fun Connection.await(predicate: (LinkState) -> Boolean) = runBlocking {
         withTimeout(7500) { state.first(predicate) }
+    }
+
+    @Test(timeOut = 8000) fun speakerPlaybackAndReferenceFollowNegotiatedStream() {
+        val events = java.util.concurrent.LinkedBlockingQueue<Pair<String, List<Short>>>()
+        val released = CountDownLatch(1)
+        val invalid = CountDownLatch(1)
+        val echo = object : EchoCanceller by NoEchoCanceller() {
+            override fun render(frame: ShortArray) { events.add("render" to frame.toList()) }
+        }
+        val codec = object : SpeakerDecoder {
+            override fun decode(packet: ByteArray) = ShortArray(FRAME_SAMPLES) { (packet.single() + it).toShort() }
+            override fun decodeFec(nextPacket: ByteArray) = ShortArray(FRAME_SAMPLES)
+            override fun plc() = ShortArray(FRAME_SAMPLES)
+            override fun close() = Unit
+        }
+        val sink = object : SpeakerOutput {
+            override fun write(frame: ShortArray) { events.add("write" to frame.toList()); Thread.sleep(10) }
+            override fun latencyMs() = 30
+            override fun interruptWrite() = Unit
+            override fun close() = released.countDown()
+        }
+        listen().use { server ->
+            val connection = Connection("127.0.0.1", server.localPort, "phone", echoFactory = { echo },
+                speakerDecoder = { codec }, speakerOutput = { sink }, speakerPriority = {}) {
+                if (it == "speaker error=unsupported config") invalid.countDown()
+            }
+            connection.start()
+            try {
+                server.accept().use { socket ->
+                    socket.handshake("desktop")
+                    val config = ControlMessage.StreamConfig(Channel.SpeakerDown, Codec.Opus, 48000u, 1u, 10000u)
+                    socket.send(1u, 0u, config.copy(channels = 2u))
+                    assertTrue(invalid.await(2, TimeUnit.SECONDS))
+                    socket.send(2u, 0u, config)
+                    repeat(4) { seq -> socket.getOutputStream().write(Frame(Channel.SpeakerDown, seq.toUInt(), 0u,
+                        byteArrayOf((seq + 1).toByte())).encode()) }
+                    var played = 0
+                    while (played < 4) {
+                        val reference = checkNotNull(events.poll(2, TimeUnit.SECONDS))
+                        val output = checkNotNull(events.poll(2, TimeUnit.SECONDS))
+                        assertEquals(reference.first, "render"); assertEquals(output.first, "write")
+                        assertEquals(reference.second, output.second)
+                        if (output.second.first() != 0.toShort()) {
+                            played++
+                            assertEquals(output.second, List(FRAME_SAMPLES) { (played + it).toShort() })
+                        }
+                    }
+                }
+                assertTrue(released.await(2, TimeUnit.SECONDS))
+            } finally { connection.stop() }
+        }
     }
 
     @Test(timeOut = 18000) fun silentDesktopTimesOutBeforeAndAfterHandshake() {

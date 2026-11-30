@@ -10,6 +10,7 @@ const val FRAME_SAMPLES = 480
 const val FRAME_US = 10000
 
 interface PcmSource : Closeable {
+    fun platformAec(enabled: Boolean): Boolean = false
     fun read(samples: ShortArray): Long
     fun stop()
 }
@@ -33,11 +34,11 @@ class MicStreamer(
     }
     private var active: Capture? = null
 
-    @Synchronized fun enable(config: (ControlMessage.StreamConfig) -> Unit, audio: (Frame) -> Unit) {
+    internal @Synchronized fun enable(config: (ControlMessage.StreamConfig) -> Unit, audio: (Frame) -> Unit, aec: AecSession? = null) {
         if (active?.thread?.isAlive == true) return
         val capture = Capture()
         active = capture
-        capture.thread = Thread({ run(capture, config, audio) }, "PocketPeriph-mic").apply { isDaemon = true }
+        capture.thread = Thread({ run(capture, config, audio, aec) }, "PocketPeriph-mic").apply { isDaemon = true }
         capture.thread.start()
     }
 
@@ -67,7 +68,7 @@ class MicStreamer(
         }
     }
 
-    private fun run(capture: Capture, config: (ControlMessage.StreamConfig) -> Unit, audio: (Frame) -> Unit) {
+    private fun run(capture: Capture, config: (ControlMessage.StreamConfig) -> Unit, audio: (Frame) -> Unit, aec: AecSession?) {
         try {
             if (capture.stopReason != null) return
             setPriority()
@@ -90,9 +91,11 @@ class MicStreamer(
                         var seq = 0u
                         var squares = 0.0
                         var frames = 0
+                        val process = aec?.capture(input)
                         while (capture.stopReason == null) {
                             val timestamp = input.read(samples)
                             if (capture.stopReason != null) break
+                            process?.invoke(samples, timestamp)
                             val packet = codec.encode(samples)
                             if (capture.stopReason != null) break
                             audio(Frame(Channel.MicUp, seq++, timestamp.toULong(), packet))

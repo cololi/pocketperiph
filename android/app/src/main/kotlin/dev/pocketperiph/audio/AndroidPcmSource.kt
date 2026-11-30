@@ -2,10 +2,13 @@ package dev.pocketperiph.audio
 
 import android.annotation.SuppressLint
 import android.media.*
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AudioEffect
 
 class AndroidPcmSource @SuppressLint("MissingPermission") constructor() : PcmSource {
     private val record: AudioRecord
     private val timestamp = AudioTimestamp()
+    private var effect: AcousticEchoCanceler? = null
     private var position = 0L
     private var previousUs: Long? = null
     private val backlog: ShortArray
@@ -64,5 +67,12 @@ class AndroidPcmSource @SuppressLint("MissingPermission") constructor() : PcmSou
         stopping = true
         record.stop()
     }
-    override fun close() = record.release()
+    override fun platformAec(enabled: Boolean): Boolean {
+        if (!AcousticEchoCanceler.isAvailable()) return false
+        return try {
+            val control = effect ?: AcousticEchoCanceler.create(record.audioSessionId)?.also { effect = it } ?: return false
+            control.setEnabled(enabled) == AudioEffect.SUCCESS
+        } catch (_: RuntimeException) { false }
+    }
+    override fun close() { try { effect?.release() } finally { record.release() } }
 }

@@ -1,7 +1,9 @@
 package dev.pocketperiph.link
 
 import dev.pocketperiph.proto.*
-import dev.pocketperiph.audio.MicStreamer
+import dev.pocketperiph.audio.*
+import android.os.Process
+import java.util.concurrent.atomic.AtomicReference
 import java.io.EOFException
 import java.io.IOException
 import java.net.InetSocketAddress
@@ -18,6 +20,10 @@ sealed class LinkState(val text: String) {
 
 class Connection(private val host: String, private val port: Int, deviceName: String,
                  private val mic: MicStreamer? = null,
+                 private val echoFactory: () -> EchoCanceller = ::NoEchoCanceller,
+                 private val speakerDecoder: () -> SpeakerDecoder = ::OpusDecoder,
+                 private val speakerOutput: () -> SpeakerOutput = ::AndroidSpeakerOutput,
+                 private val speakerPriority: () -> Unit = { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) },
                  private val log: (String) -> Unit = {}) {
     private val name = deviceName.codePoints().toArray().let { points ->
         buildString {
@@ -94,6 +100,9 @@ class Connection(private val host: String, private val port: Int, deviceName: St
         var lastFrame = started
         var lastPing = started
         var closeReason: ByeReason? = null
+        val speaker = AtomicReference<SpeakerPlayer?>()
+        var echo: EchoCanceller? = null
+        var aec: AecSession? = null
         try {
             while (!stopped) {
                 val current = now()
@@ -107,12 +116,17 @@ class Connection(private val host: String, private val port: Int, deviceName: St
                 if (count == -1) throw EOFException("peer closed")
                 decoder.feed(bytes, count) { frame ->
                     lastFrame = now()
+                    if (frame.channel == Channel.SpeakerDown) speaker.get()?.jitter?.push(frame.seq, frame.payload)
                     if (frame.channel != Channel.Control) return@feed
                     when (val msg = ControlMessage.decode(frame.payload)) {
                         is ControlMessage.HelloAck -> if (!connected) {
                             if (msg.status != HelloStatus.Ok || msg.protoVersion != 1.toUShort() || msg.role != Role.Desktop)
                                 throw IOException("handshake rejected: ${msg.status}, version=${msg.protoVersion}, role=${msg.role}")
                             connected = true
+                            val canceller = echoFactory()
+                            echo = canceller
+                            aec = AecSession(canceller, { speaker.get()?.latencyMs ?: 0 }, ::send, log)
+                            send(ControlMessage.StreamControl(Channel.SpeakerDown, true))
                             publish(LinkState.Connected(msg.name))
                         }
                         is ControlMessage.Ping -> {
@@ -121,8 +135,17 @@ class Connection(private val host: String, private val port: Int, deviceName: St
                         }
                         is ControlMessage.Bye -> throw EOFException("peer BYE: ${msg.reason}")
                         is ControlMessage.StreamControl -> if (connected && msg.channel == Channel.MicUp) {
-                            if (msg.enable) mic?.enable(::send, output::send)
+                            if (msg.enable) mic?.enable(::send, output::send, aec)
                             else { mic?.stop("disabled"); output.discardAudio() }
+                        }
+                        is ControlMessage.AecMode -> aec?.select(msg.mode)
+                        is ControlMessage.StreamConfig -> if (connected && msg.channel == Channel.SpeakerDown) {
+                            speaker.getAndSet(null)?.close()
+                            if (msg.codec == Codec.Opus && msg.sampleRate == 48000u && msg.channels.toInt() == 1 && msg.frameUs.toInt() == FRAME_US) {
+                                SpeakerPlayer(checkNotNull(echo), speakerDecoder, speakerOutput, speakerPriority, log).also {
+                                    speaker.set(it); it.start()
+                                }
+                            } else log("speaker error=unsupported config")
                         }
                         else -> Unit
                     }
@@ -132,7 +155,9 @@ class Connection(private val host: String, private val port: Int, deviceName: St
             closeReason = ByeReason.ProtocolError
             throw error
         } finally {
+            speaker.getAndSet(null)?.close()
             mic?.stop("disconnect")
+            aec?.close()
             output.discardAudio()
             if (stopped && closeReason == null) closeReason = ByeReason.UserStopped
             closeReason?.let { runCatching { send(ControlMessage.Bye(it)) } }
