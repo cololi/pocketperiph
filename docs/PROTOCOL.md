@@ -92,8 +92,10 @@ The phone (initiator) sends 4 bytes `PPW1` and one byte: `1` pair, `2` reconnect
 ### Pairing (`1`)
 1. The user runs `pocketperiphd pair` (or picks "Pair a phone" in the tray). The desktop shows a random 6-digit code, valid 120 s, single use; 5 failed attempts invalidate it.
 2. SPAKE2 over the Ed25519 group with the code as password, identities `pocketperiph-phone` (A, the phone) and `pocketperiph-desktop` (B). Phone sends its SPAKE2 message, desktop answers with its own. Both derive a 32-byte key K. A wrong code gives different keys and step 3 fails; an attacker gets one guess per attempt.
-3. Noise `Noise_XXpsk3_25519_ChaChaPoly_BLAKE2s`, prologue `pocketperiph-pair-v1`, psk = K, phone is initiator. On success each side stores the other's static public key (desktop: in its paired-phones list with the phone's name from HELLO; phone: desktop id, name, static key).
-4. The session continues in transport mode with HELLO as on USB.
+3. Noise `Noise_XXpsk3_25519_ChaChaPoly_BLAKE2s`, prologue `pocketperiph-pair-v1`, psk = K, phone is initiator. The psk is first used in message 3 (phone -> desktop), so only the desktop learns at handshake time whether the code was right: a wrong code makes message 3 fail to decrypt and the desktop closes the connection without replying.
+4. The session continues in transport mode with HELLO as on USB. Commit rules:
+   - Desktop: stores the phone's static key (with the name from HELLO) only after message 3 decrypted and a valid HELLO arrived; then replies HELLO_ACK.
+   - Phone: the pairing is provisional until it decrypts the desktop's first transport message and it is HELLO_ACK with status Ok; only then it stores the desktop id, name and static key. EOF, a decryption failure or any other first message means "wrong or expired code" (the phone cannot tell which).
 
 ### Reconnect (`2`)
 `Noise_IK_25519_ChaChaPoly_BLAKE2s`, prologue `pocketperiph-v1`, phone is initiator and knows the desktop's static key. The desktop accepts only if the phone's static key (revealed in message 1) is in its paired list; otherwise it closes without replying. Then HELLO as on USB.
