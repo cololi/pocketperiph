@@ -29,10 +29,10 @@ Turn an idle Android phone into a microphone and speaker for Windows, macOS and 
 | Task | Branch | Depends on | Status |
 | --- | --- | --- | --- |
 | 001 proto-rust | `task/001-proto-rust` | — | merged |
-| 002 android-skeleton | `task/002-android-skeleton` | — | in progress |
-| 003 desktop-daemon | `task/003-desktop-daemon` | 001 merged | in progress |
+| 002 android-skeleton | `task/002-android-skeleton` | — | merged |
+| 003 desktop-daemon | `task/003-desktop-daemon` | 001 merged | merged |
 | CI workflow | lead | — | written, not yet run on GitHub |
-| USB smoke test on a real phone | lead | 002, 003 | todo |
+| USB smoke test on a real phone | lead | 002, 003 | passed on branch builds; rerun on main blocked (phone dropped off adb) |
 
 ## Decisions log
 
@@ -46,4 +46,7 @@ Turn an idle Android phone into a microphone and speaker for Windows, macOS and 
 
 (newest first)
 
+- 2026-11-29: 002 and 003 merged after one fix round each. Independent review (4 lenses + adversarial verify): 13 findings, 10 confirmed, 3 rejected; Kotlin protocol had none. Fixed: accept errors no longer fatal; graceful half-close so Busy/VersionMismatch ACK and BYE are not lost to RST; BYE on every deliberate close; adb calls time out after 5 s; reverse rule re-checked each tick; serials with spaces; desktop name from macOS ComputerName / Windows COMPUTERNAME; singleTop autostart; non-flaky heartbeat test.
+- 2026-11-29: USB smoke test on Xiaomi 23076RA4BC (Android 15), branch builds: handshake in ~30 ms after start, ping RTT 6-8 ms over USB, reconnect within ~1 s after daemon restart and after `adb reverse --remove-all`. Service foreground with type connectedDevice. Rerun on the main build was blocked: phone disappeared from `adb devices`.
+- 2026-11-29: Local checks on main: cargo fmt/clippy/test (17 tests) and Gradle test/assemble/lint (5 tests, 0 lint errors) pass on macOS arm64. Windows and Linux builds not yet run; CI has not run because the repo is not on GitHub yet.
 - 2026-11-29: 001 merged. Reviewed full diff; all 12 vectors pass. Lead change: made enum `from_u8`/`to_u8` public (API addition) so callers need not re-map bytes.
