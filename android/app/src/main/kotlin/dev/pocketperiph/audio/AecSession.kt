@@ -18,10 +18,15 @@ internal class AecSession(
     }
     fun capture(input: PcmSource): (ShortArray, Long) -> Unit {
         var applied = -1
+        var effective = 0
         fun applyMode(current: Int) {
             if (applied == current) return
+            effective = if ((current == 1 || current == 3) && echo is NoEchoCanceller) 0 else current
             if (applied == -1 || applied == 2 || current == 2) {
-                if (!input.platformAec(current == 2) && current == 2) log("aec error=platform unavailable")
+                if (!input.platformAec(current == 2) && current == 2) {
+                    effective = 0
+                    log("aec error=platform unavailable")
+                }
             }
             if (current == 1 || current == 3) echo.configure(current == 1, current == 1)
             applied = current
@@ -42,7 +47,7 @@ internal class AecSession(
             if (due) {
                 val erle = if (software) echo.erleCentiDb() else null
                 val delay = ((if (software) echo.estimatedDelayMs() else null) ?: hint).coerceIn(0, 65535)
-                send(ControlMessage.AecStats(current.toUByte(), erle?.coerceIn(-32767, 32767)?.toShort() ?: Short.MIN_VALUE, delay.toUShort()))
+                send(ControlMessage.AecStats(effective.toUByte(), erle?.coerceIn(-32767, 32767)?.toShort() ?: Short.MIN_VALUE, delay.toUShort()))
                 lastReport = now
                 if (now - lastLog >= 5_000_000) {
                     log("aec erle_db=${erle?.let { it / 100.0 } ?: "unknown"} delay_ms=$delay")

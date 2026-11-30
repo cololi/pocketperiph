@@ -1,5 +1,6 @@
 mod adb;
 pub mod audio;
+pub mod measure;
 mod mic;
 mod speaker;
 #[path = "audio/wav.rs"]
@@ -37,6 +38,7 @@ pub struct Server {
     exit_after_pongs: Option<u64>,
     mic: Option<mic::Mic>,
     speaker: Option<speaker::Source>,
+    measurement: Option<measure::Measurement>,
 }
 
 impl Server {
@@ -58,6 +60,7 @@ impl Server {
             exit_after_pongs,
             mic: None,
             speaker: None,
+            measurement: None,
         })
     }
 
@@ -149,6 +152,12 @@ impl Server {
         let mut active: Option<Session> = None;
         let mut usb_probe: Option<Session> = None;
         let result = thread::scope(|drains| loop {
+            if self.measurement.is_some()
+                && active.as_ref().is_none_or(|s| s.name.is_none())
+                && self.start.elapsed() > Duration::from_secs(45)
+            {
+                return Err(io::Error::new(io::ErrorKind::TimedOut,"no phone handshake; check foreground service, USB reverse, and microphone permission"));
+            }
             let mut mic_goal = false;
             if self.mic.as_ref().is_some_and(mic::Mic::finished) {
                 if let Some(mic) = self.mic.take() {
@@ -177,6 +186,15 @@ impl Server {
                     }
                     Ok(Progress::Open) => active = Some(session),
                     Ok(Progress::Closed(reason)) => {
+                        if self.measurement.as_ref().is_some_and(|m| m.in_progress()) {
+                            session.close(drains);
+                            return Err(io::Error::other(format!(
+                                "measurement disconnected: {reason}"
+                            )));
+                        }
+                        if let Some(measurement) = &self.measurement {
+                            measurement.reset_wait();
+                        }
                         if let Some(mic) = &self.mic {
                             mic.configure(false);
                         }
@@ -184,6 +202,14 @@ impl Server {
                         session.close(drains);
                     }
                     Err(error) => {
+                        if self.measurement.as_ref().is_some_and(|m| m.in_progress()) {
+                            session.bye(&self, ByeReason::Shutdown);
+                            session.close(drains);
+                            return Err(error);
+                        }
+                        if let Some(measurement) = &self.measurement {
+                            measurement.reset_wait();
+                        }
                         if let Some(mic) = &self.mic {
                             mic.configure(false);
                         }
@@ -422,6 +448,16 @@ impl Session {
     }
 
     fn update_mic(&mut self, server: &Server) -> io::Result<()> {
+        if server.measurement.is_some() && !self.mic_requested {
+            self.mic_requested = true;
+            self.send(
+                server,
+                ControlMessage::StreamControl {
+                    channel: Channel::MicUp,
+                    enable: true,
+                },
+            )?;
+        }
         if let Some(mic) = &server.mic {
             let enable = mic.consumers();
             if self.mic_demand != enable {
@@ -456,6 +492,11 @@ impl Session {
     fn step(&mut self, server: &Server) -> io::Result<Progress> {
         if self.next_ping.is_some() {
             self.update_mic(server)?;
+            if let Some(measurement) = &server.measurement {
+                if measurement.step(self, server)? {
+                    return Ok(Progress::Goal);
+                }
+            }
         }
         if self.last_frame.elapsed() >= IDLE {
             self.bye(server, ByeReason::Unspecified);
@@ -507,6 +548,9 @@ impl Session {
             self.last_frame = Instant::now();
             if frame.channel != Channel::Control {
                 if frame.channel == Channel::MicUp && self.mic_requested {
+                    if let Some(measurement) = &server.measurement {
+                        measurement.mic(&frame)?;
+                    }
                     if let Some(mic) = &server.mic {
                         mic.packet(frame.seq, frame.payload);
                     }
@@ -571,6 +615,10 @@ impl Session {
                             self.writer.clone(),
                             server.start,
                             encoder,
+                            server
+                                .measurement
+                                .as_ref()
+                                .map(|measurement| measurement.tap.clone()),
                         ));
                         log::info!("speaker stream on");
                     }
@@ -590,6 +638,9 @@ impl Session {
                         mic.configure(valid && self.mic_requested);
                     }
                     if !valid {
+                        if server.measurement.is_some() {
+                            return Err(io::Error::other("unsupported mic config"));
+                        }
                         self.mic_requested = false;
                         log::info!("mic error=unsupported config codec={codec:?} sample_rate={sample_rate} channels={channels} frame_us={frame_us}");
                         self.send(
@@ -600,7 +651,19 @@ impl Session {
                             },
                         )?;
                     } else if self.mic_requested {
+                        if let Some(measurement) = &server.measurement {
+                            measurement.configured();
+                        }
                         log::info!("mic stream config ok");
+                    }
+                }
+                ControlMessage::AecStats {
+                    mode,
+                    erle_centi_db,
+                    delay_ms,
+                } => {
+                    if let Some(measurement) = &server.measurement {
+                        measurement.stats(mode.to_u8(), erle_centi_db, delay_ms);
                     }
                 }
                 ControlMessage::Ping { nonce } if self.next_ping.is_some() => self.send(

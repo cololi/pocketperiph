@@ -532,6 +532,107 @@ fn config(rate: u32) -> ControlMessage {
 }
 
 #[test]
+fn measure_aec_over_duplex_opus_session() {
+    use pocketperiphd::measure::Options;
+    let server = Server::bind(0, "measurement".into(), None, None).unwrap();
+    let port = server.port().unwrap();
+    let opts = Options {
+        modes: Some(vec![0, 1, 2]),
+        floor_seconds: 0.5,
+        mode_seconds: 1.3,
+        convergence_seconds: 0.4,
+        double_talk: false,
+        double_talk_seconds: 1.,
+        near_end_volume: 0.5,
+        volume: 8,
+        serial: None,
+        json: None,
+    };
+    let worker = thread::spawn(move || server.measure(&opts, Arc::default()));
+    let mut phone = Phone::connect(port);
+    phone.stream.set_nodelay(true).unwrap();
+    phone.hello(PROTOCOL_VERSION);
+    let mut encoder =
+        opus::Encoder::new(48000, opus::Channels::Mono, opus::Application::Audio).unwrap();
+    encoder.set_bitrate(opus::Bitrate::Bits(64000)).unwrap();
+    let mut decoder = opus::Decoder::new(48000, opus::Channels::Mono).unwrap();
+    let mut delayed = std::collections::VecDeque::from(vec![[0f32; 480]; 7]);
+    let mut mode = 0;
+    loop {
+        let frame = phone.frame();
+        if frame.channel == Channel::Control {
+            match ControlMessage::decode(&frame.payload).unwrap() {
+                ControlMessage::HelloAck { .. } => phone.send(ControlMessage::StreamControl {
+                    channel: Channel::SpeakerDown,
+                    enable: true,
+                }),
+                ControlMessage::StreamControl {
+                    channel: Channel::MicUp,
+                    enable: true,
+                } => phone.send(config(48000)),
+                ControlMessage::AecMode { mode: selected } => {
+                    mode = if selected.to_u8() == 2 {
+                        0
+                    } else {
+                        selected.to_u8()
+                    }
+                }
+                ControlMessage::Ping { nonce } => phone.send(ControlMessage::Pong {
+                    nonce,
+                    echo_timestamp_us: frame.timestamp_us,
+                }),
+                ControlMessage::Bye { .. } => break,
+                _ => (),
+            }
+        } else {
+            assert_eq!(frame.channel, Channel::SpeakerDown);
+            let mut pcm = [0.; 480];
+            decoder
+                .decode_float(&frame.payload, &mut pcm, false)
+                .unwrap();
+            delayed.push_back(pcm);
+            let mic = delayed
+                .pop_front()
+                .unwrap()
+                .map(|sample| sample * if mode == 1 { 0.025 } else { 0.25 });
+            let packet = Frame {
+                channel: Channel::MicUp,
+                seq: frame.seq,
+                timestamp_us: 0,
+                payload: encoder.encode_vec_float(&mic, 4000).unwrap(),
+            };
+            phone.stream.write_all(&packet.encode().unwrap()).unwrap();
+            if frame.seq.is_multiple_of(10) {
+                phone.send(ControlMessage::AecStats {
+                    mode: pocketperiph_proto::AecModeKind::from_u8(mode),
+                    erle_centi_db: 2010,
+                    delay_ms: 70,
+                });
+            }
+        }
+    }
+    drop(phone);
+    let result = worker.join().unwrap().unwrap();
+    assert!(
+        (75.0..95.0).contains(&result["loop_latency_ms"].as_f64().unwrap()),
+        "{result}"
+    );
+    assert!(
+        result["correlation_peak"].as_f64().unwrap() > 0.6,
+        "{result}"
+    );
+    let mode = &result["modes"][1];
+    assert!(
+        (mode["erle_db"].as_f64().unwrap() - 20.).abs() < 1.5,
+        "{result}"
+    );
+    assert_eq!(mode["phone_delay_ms"], 70.);
+    assert!((mode["phone_erle_db"].as_f64().unwrap() - 20.1).abs() < 1e-6);
+    assert_eq!(result["modes"][2]["available"], false);
+    assert_eq!(result["criterion_3_pass"], false);
+}
+
+#[test]
 fn unsupported_mic_config_disables_capture() {
     let (mut phone, path, stop, handle) = mic_session("unsupported", None);
     phone.send(config(44100));

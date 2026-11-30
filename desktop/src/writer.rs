@@ -38,12 +38,18 @@ impl Probes {
 #[derive(Default)]
 struct Queues {
     control: VecDeque<Vec<u8>>,
-    audio: VecDeque<(Instant, Vec<u8>, bool)>,
+    audio: VecDeque<AudioPacket>,
     probes: Option<Probes>,
     control_seq: u32,
     finishing: bool,
     done: bool,
     stats: Stats,
+}
+struct AudioPacket {
+    tick: Instant,
+    bytes: Vec<u8>,
+    silence: bool,
+    reference: Option<crate::measure::Reference>,
 }
 impl Queues {
     fn enqueue_control(&mut self, timestamp_us: u64, message: ControlMessage) -> io::Result<()> {
@@ -96,7 +102,13 @@ impl Writer {
                     (bytes, None)
                 } else if queues.finishing {
                     break;
-                } else if let Some((tick, bytes, silence)) = queues.audio.pop_front() {
+                } else if let Some(AudioPacket {
+                    tick,
+                    bytes,
+                    silence,
+                    reference,
+                }) = queues.audio.pop_front()
+                {
                     if tick.elapsed() > MAX_AGE
                         || queues
                             .probes
@@ -107,7 +119,7 @@ impl Writer {
                         queues.stats.dropped += 1;
                         continue;
                     }
-                    (bytes, Some(silence))
+                    (bytes, Some((silence, reference)))
                 } else {
                     queues = if let Some(probes) = &queues.probes {
                         let wait = probes.due.saturating_duration_since(Instant::now());
@@ -118,14 +130,20 @@ impl Writer {
                     continue;
                 };
                 drop(queues);
+                let sent = Instant::now();
                 let result = output.write_all(&bytes);
+                if result.is_ok() {
+                    if let Some((_, Some(reference))) = &audio {
+                        reference.sent(sent);
+                    }
+                }
                 queues = worker.queues.lock().unwrap();
                 if let Err(error) = result {
                     log::debug!("session write failed: {error}");
                     let _ = tcp.shutdown(Shutdown::Both);
                     break;
                 }
-                if let Some(silence) = audio {
+                if let Some((silence, _)) = audio {
                     queues.stats.sent += 1;
                     queues.stats.silence += u64::from(silence);
                 }
@@ -144,13 +162,24 @@ impl Writer {
         self.0.wake.notify_one();
         Ok(())
     }
-    pub(crate) fn audio(&self, tick: Instant, bytes: Vec<u8>, silence: bool) {
+    pub(crate) fn audio(
+        &self,
+        tick: Instant,
+        bytes: Vec<u8>,
+        silence: bool,
+        reference: Option<crate::measure::Reference>,
+    ) {
         let mut queues = self.0.queues.lock().unwrap();
         if queues.audio.len() == 6 {
             queues.audio.pop_front();
             queues.stats.dropped += 1;
         }
-        queues.audio.push_back((tick, bytes, silence));
+        queues.audio.push_back(AudioPacket {
+            tick,
+            bytes,
+            silence,
+            reference,
+        });
         self.0.wake.notify_one();
     }
     pub(crate) fn enable_probes(&self, epoch: Instant) {

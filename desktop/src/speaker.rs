@@ -248,6 +248,7 @@ impl Sender {
         writer: Arc<Writer>,
         epoch: Instant,
         mut encoder: opus::Encoder,
+        measurement: Option<crate::measure::Tap>,
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
@@ -309,7 +310,12 @@ impl Sender {
                         }
                         .encode()
                         .expect("bounded speaker frame");
-                        writer.audio(tick, bytes, !captured);
+                        writer.audio(
+                            tick,
+                            bytes,
+                            !captured,
+                            measurement.as_ref().map(|tap| tap.reference(seq, &pcm)),
+                        );
                         encode_failed = false;
                     }
                     Err(error) => {
@@ -381,7 +387,7 @@ mod tests {
             .unwrap();
         let (socket, _) = listener.accept().unwrap();
         let writer = Arc::new(Writer::new(socket.try_clone().unwrap(), socket));
-        let _sender = Sender::start(source, writer, Instant::now(), encoder().unwrap());
+        let _sender = Sender::start(source, writer, Instant::now(), encoder().unwrap(), None);
         let mut decoder = FrameDecoder::new();
         let mut opus = opus::Decoder::new(SAMPLE_RATE, opus::Channels::Mono).unwrap();
         let mut bytes = [0; 512];

@@ -53,6 +53,7 @@ class ConnectionService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        TestHookReceiver.volume(this).restore()
         wifi.discovery.acquire()
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(CHANNEL, getString(R.string.channel), NotificationManager.IMPORTANCE_LOW))
@@ -91,6 +92,7 @@ class ConnectionService : Service() {
     }
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onDestroy() {
+        TestHookReceiver.volume(this).restore()
         running = false
         synchronized(this) { destroyed = true }
         scope.cancel()

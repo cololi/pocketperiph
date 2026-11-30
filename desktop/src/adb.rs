@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn devices(output: &str) -> HashSet<&str> {
+pub(super) fn devices(output: &str) -> HashSet<&str> {
     output
         .lines()
         .skip_while(|line| line.trim() != "List of devices attached")
@@ -32,7 +32,7 @@ fn capture(mut pipe: impl Read + Send + 'static) -> Receiver<io::Result<Vec<u8>>
     receiver
 }
 
-fn output(command: &mut Command) -> io::Result<String> {
+pub(super) fn output(command: &mut Command) -> io::Result<String> {
     output_with_timeout(command, Duration::from_secs(5))
 }
 

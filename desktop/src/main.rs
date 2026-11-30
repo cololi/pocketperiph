@@ -33,10 +33,18 @@ struct Args {
 
 #[derive(clap::Subcommand)]
 enum Command {
+    MeasureAec {
+        #[command(flatten)]
+        options: pocketperiphd::measure::Options,
+        #[arg(long, conflicts_with = "double_talk")]
+        no_double_talk: bool,
+    },
     Devices,
     Pair,
     Paired,
-    Unpair { phone: String },
+    Unpair {
+        phone: String,
+    },
 }
 
 fn default_name() -> std::io::Result<String> {
@@ -65,6 +73,26 @@ fn main() -> Result<(), Box<dyn Error>> {
     if let Some(command) = args.command {
         use pocketperiphd::wifi;
         match command {
+            Command::MeasureAec {
+                mut options,
+                no_double_talk,
+            } => {
+                options.double_talk &= !no_double_talk;
+                let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let signal = stop.clone();
+                ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed))?;
+                let adb = args
+                    .adb
+                    .or_else(|| std::env::var_os("ADB").map(Into::into))
+                    .unwrap_or_else(|| "adb".into());
+                return Ok(pocketperiphd::measure::command(
+                    options,
+                    &adb,
+                    args.name.unwrap_or(default_name()?),
+                    args.port,
+                    stop,
+                )?);
+            }
             Command::Devices => {
                 #[cfg(any(target_os = "macos", target_os = "windows"))]
                 {

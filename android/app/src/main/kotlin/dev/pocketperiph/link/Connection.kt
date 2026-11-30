@@ -23,7 +23,7 @@ sealed class LinkState(val text: String) {
 
 internal class Connection(private val host: String, private val port: Int, private val deviceName: String,
                  private val mic: MicStreamer? = null,
-                 private val echoFactory: () -> EchoCanceller = ::NoEchoCanceller,
+                 private val echoFactory: () -> EchoCanceller = ::WebRtcEchoCanceller,
                  private val speakerDecoder: () -> SpeakerDecoder = ::OpusDecoder,
                  private val speakerOutput: () -> SpeakerOutput = ::AndroidSpeakerOutput,
                  private val speakerPriority: () -> Unit = { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) },
@@ -177,7 +177,7 @@ internal class Connection(private val host: String, private val port: Int, priva
                             policy.connected()
                             if (transport.desktop != null) log("wifi connected")
                             log("link transport=${if (transport.desktop == null) "usb" else "wifi"} peer=${msg.name}")
-                            val canceller = echoFactory()
+                            val canceller = createEcho(echoFactory, log)
                             echo = canceller
                             aec = AecSession(canceller, { speaker.get()?.latencyMs ?: 0 }, ::send, log)
                             send(ControlMessage.StreamControl(Channel.SpeakerDown, true))
