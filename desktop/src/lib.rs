@@ -148,13 +148,16 @@ impl Server {
     pub fn run(mut self, shutdown: Arc<AtomicBool>) -> io::Result<u64> {
         let port = self.port()?;
         log::info!("listening on 127.0.0.1:{port}");
-        let (_stop, receiver) = mpsc::channel();
-        if let Some(path) = self.adb.take() {
-            thread::spawn(move || adb::watch(path, port, receiver));
-        }
+        let (stop_adb, receiver) = mpsc::channel();
+        let connected = Arc::new(AtomicBool::new(false));
+        let watcher = self.adb.take().map(|path| {
+            let connected = connected.clone();
+            thread::spawn(move || adb::watch(path, port, receiver, connected))
+        });
         let mut active: Option<Session> = None;
         let mut usb_probe: Option<Session> = None;
         let result = thread::scope(|drains| loop {
+            connected.store(active.is_some(), Ordering::Release);
             if let Some(measurement) = &self.measurement {
                 measurement.poll_volume()?;
             }
@@ -309,6 +312,11 @@ impl Server {
                 }
             }
         });
+        connected.store(true, Ordering::Release);
+        drop(stop_adb);
+        if let Some(watcher) = watcher {
+            let _ = watcher.join();
+        }
         if let Some(mic) = self.mic.take() {
             mic.close()?;
         }

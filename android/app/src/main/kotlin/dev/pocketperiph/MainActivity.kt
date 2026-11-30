@@ -15,6 +15,10 @@ import android.text.InputFilter
 import android.text.InputType
 import android.widget.EditText
 import android.widget.ScrollView
+import android.widget.CheckBox
+import android.net.Uri
+import android.provider.Settings
+import android.os.PowerManager
 import android.widget.Toast
 import dev.pocketperiph.wifi.*
 import kotlinx.coroutines.*
@@ -26,6 +30,38 @@ class MainActivity : Activity() {
     private val wifi by lazy { WifiRuntime.get(this) }
     private val targetHeight get() = (48 * resources.displayMetrics.density + 0.5f).toInt()
     private var pairing = false
+    private lateinit var dock: LinearLayout
+
+    override fun onResume() {
+        super.onResume()
+        dock.removeAllViews()
+        dock.addView(TextView(this).apply { setText(R.string.docked); isAccessibilityHeading = true })
+        dock.addView(CheckBox(this).apply {
+            setText(R.string.automatic); isChecked = DockedMode.enabled(context)
+            setOnCheckedChangeListener { _, checked -> DockedMode.prefs(context).edit().putBoolean("automatic", checked).apply() }
+        })
+        val uri = Uri.parse("package:$packageName")
+        val details = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, uri)
+        fun button(label: Int, enabled: Boolean?, vararg screens: Intent) {
+            dock.addView(Button(this).apply {
+                text = if (enabled == null) getString(label) else getString(R.string.setting_state, getString(label), getString(if (enabled) R.string.on else R.string.off))
+                setOnClickListener {
+                    if (!(screens.toList() + details).any { runCatching { startActivity(it) }.isSuccess })
+                        Toast.makeText(context, R.string.no_settings, Toast.LENGTH_LONG).show()
+                }
+            })
+        }
+        button(R.string.overlay, Settings.canDrawOverlays(this), Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, uri))
+        button(R.string.battery, getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName),
+            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, uri), Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        if (Build.MANUFACTURER.equals("xiaomi", true)) {
+            button(R.string.xiaomi, null, Intent("miui.intent.action.OP_AUTO_START").setPackage("com.miui.securitycenter"),
+                Intent().setClassName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"))
+            button(R.string.xiaomi_popup, null, Intent("miui.intent.action.APP_PERM_EDITOR")
+                .setClassName("com.miui.securitycenter", "com.miui.permcenter.permissions.PermissionsEditorActivity")
+                .putExtra("extra_pkgname", packageName))
+        }
+    }
 
     override fun onStart() { super.onStart(); wifi.discovery.acquire() }
     override fun onStop() { wifi.discovery.release(); super.onStop() }
@@ -59,7 +95,7 @@ class MainActivity : Activity() {
 
     private fun handleLaunch(intent: Intent) {
         if (intent.getBooleanExtra("autostart", false)) {
-            startForegroundService(service())
+            if (DockedMode.enabled(this)) startForegroundService(service())
         } else {
             val permissions = mutableListOf(Manifest.permission.RECORD_AUDIO)
             if (Build.VERSION.SDK_INT >= 33) permissions.add(Manifest.permission.POST_NOTIFICATIONS)
@@ -80,6 +116,8 @@ class MainActivity : Activity() {
             addView(identity)
             addView(Button(context).apply { setText(R.string.start); setOnClickListener { startForegroundService(service()) } })
             addView(Button(context).apply { setText(R.string.stop); setOnClickListener { stopService(service()) } })
+            dock = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+            addView(dock)
             addView(TextView(context).apply { setText(R.string.desktops); isAccessibilityHeading = true })
             addView(rows)
         }

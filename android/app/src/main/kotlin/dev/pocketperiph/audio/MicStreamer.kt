@@ -21,13 +21,27 @@ interface PcmSource : Closeable {
 
 interface FrameEncoder : Closeable { fun encode(samples: ShortArray): ByteArray }
 
+internal class SilenceEpisode(private val notify: (Boolean) -> Unit) {
+    private var since: Long? = null
+    private var notified = false
+    fun silenced(nowMs: Long) {
+        val start = since ?: nowMs.also { since = it }
+        if (!notified && nowMs - start > 3000) { notified = true; notify(true) }
+    }
+    fun clear() {
+        since = null
+        if (notified) { notified = false; notify(false) }
+    }
+}
+
 class MicStreamer(
     private val source: (Int) -> PcmSource,
     private val encoder: () -> FrameEncoder,
     private val setPriority: () -> Unit = {},
     private val log: (String) -> Unit = {},
     private val startDelayMs: () -> Long = { 0 },
-    private val waitMs: (CountDownLatch, Long) -> Unit = { stopped, delay -> stopped.await(delay, TimeUnit.MILLISECONDS) }
+    private val waitMs: (CountDownLatch, Long) -> Unit = { stopped, delay -> stopped.await(delay, TimeUnit.MILLISECONDS) },
+    private val recoveryNotice: (Boolean) -> Unit = {}
 ) {
     private inner class Capture {
         @Volatile var stopReason: String? = null
@@ -88,6 +102,7 @@ class MicStreamer(
     }
 
     private fun run(capture: Capture, config: (ControlMessage.StreamConfig) -> Unit, audio: (Frame) -> Unit, aec: AecSession?) {
+        val episode = SilenceEpisode(recoveryNotice)
         try {
             if (capture.stopReason != null) return
             setPriority()
@@ -132,6 +147,7 @@ class MicStreamer(
                             }
                             if (retries > 0 && (silenced == false || zeroFrames == 0)) {
                                 log("mic recovered after $retries retries")
+                                episode.clear()
                                 retries = 0
                                 backoff = 250
                             }
@@ -159,7 +175,10 @@ class MicStreamer(
                             }
                         }
                         if (capture.stopReason != null) return
-                        if (!switched()) log("mic warning=silenced")
+                        if (!switched()) {
+                            log("mic warning=silenced")
+                            episode.silenced(System.nanoTime() / 1_000_000)
+                        }
                         synchronized(capture) {
                             if (capture.stopReason == null) input.stop()
                             capture.input = null
@@ -176,6 +195,7 @@ class MicStreamer(
         } catch (error: LinkageError) {
             log("mic error=${error.message}")
         } finally {
+            episode.clear()
             finish(capture)
         }
     }

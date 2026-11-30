@@ -4,6 +4,16 @@ import org.testng.Assert.*
 import org.testng.annotations.Test
 
 class MicForegroundPolicyTest {
+    @Test fun disabledAutoStartMeetsForegroundDeadlineBeforeStopping() {
+        val calls = mutableListOf<String>()
+        fun reject(disabled: Boolean, running: Boolean) = rejectDisabledAutoStart(disabled, running,
+            { calls.add("connectedDevice") }, { calls.add("stop") })
+        assertFalse(reject(false, false))
+        assertTrue(reject(true, true))
+        assertTrue(calls.isEmpty())
+        assertTrue(reject(true, false))
+        assertEquals(calls, listOf("connectedDevice", "stop"))
+    }
     @Test fun missingPermissionThenLateUpgrade() {
         var permitted = false
         val requests = mutableListOf<Boolean>()

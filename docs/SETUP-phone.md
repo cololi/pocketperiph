@@ -20,8 +20,10 @@ adb install -r -g android/app/build/outputs/apk/debug/app-debug.apk
 
 The app runs a foreground service with a "PocketPeriph" notification while it is connected. Android and some vendor skins stop background apps aggressively, so:
 
+Open **Docked mode** in PocketPeriph. Leave **Start automatically** on for reboot and desktop USB starts. Choose **Allow display over other apps** for automatic launch after reboot, then **Battery: unrestricted**. On Xiaomi also tap **Xiaomi autostart** and allow PocketPeriph. Check these vendor settings if the system permission screens do not show them:
+
 - **Battery:** Settings → Apps → PocketPeriph → Battery → **Unrestricted** (on some phones: "No restrictions" or "Don't optimise").
-- **Xiaomi / HyperOS / MIUI:** also turn on Settings → Apps → Manage apps → PocketPeriph → **Autostart**. MIUI resets the battery setting after an app update. If the connection stops after an update, set it again.
+- **Xiaomi / HyperOS / MIUI:** enable **Autostart**, then tap **Display pop-up windows while running in the background** in Docked mode and allow that permission. It is separate from the Android overlay permission. If the button opens app details, look under **Other permissions**. If the automatic launch is blocked, tap the start notification. MIUI may reset the battery setting after an app update; check it if the connection stops.
 - **Samsung:** Settings → Battery → Background usage limits: make sure PocketPeriph is not in "Sleeping apps" or "Deep sleeping apps".
 
 ## 3. Connect
@@ -33,6 +35,7 @@ You have two ways to connect. Both can be set up, and the phone switches between
 1. Turn on Developer options (tap Settings → About phone → Build number 7 times), then turn on **USB debugging**.
 2. Plug the phone into the computer and accept the "Allow USB debugging?" prompt. Tick "Always allow from this computer".
 3. Make sure `adb` is installed on the computer (see your desktop page). The desktop daemon runs `adb reverse` by itself whenever the phone is plugged in.
+4. With automatic start enabled, the daemon briefly wakes an idle phone to start the app and restores the screen if it was off. If it reports **phone locked**, unlock once to allow microphone access.
 
 ### Wi-Fi (no cable)
 
@@ -48,10 +51,13 @@ While on Wi-Fi the phone keeps checking for USB. When you plug in the cable it m
 
 Tap **Start** in the app. The status line shows `state=CONNECTED` and the transport (`usb` or `wifi`).
 
+After reboot, PocketPeriph tries to start with overlay permission; otherwise tap **Tap to start PocketPeriph**. On a PIN-protected phone unlock once after reboot. Leave notifications enabled: if Android silences capture, tap **Tap to re-enable the microphone** to restart the service from a visible activity. To keep the app stopped while docked, turn off **Start automatically** before tapping **Stop**.
+
 You can also start it without touching the phone:
 
 ```bash
-adb shell am start-foreground-service -n dev.pocketperiph/.ConnectionService
+adb shell input keyevent KEYCODE_WAKEUP
+adb shell am start -n dev.pocketperiph/.StartActivity
 ```
 
 ## What the phone does

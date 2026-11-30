@@ -18,11 +18,24 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.dropWhile
 
+internal fun rejectDisabledAutoStart(disabledAuto: Boolean, running: Boolean, connectedDeviceForeground: () -> Unit, stop: () -> Unit): Boolean {
+    if (!disabledAuto) return false
+    if (!running) {
+        connectedDeviceForeground()
+        stop()
+    }
+    return true
+}
+
 class ConnectionService : Service() {
     companion object {
         private val current = MutableStateFlow<LinkState>(LinkState.Disconnected("stopped"))
         val state = current.asStateFlow()
         var running = false
+            private set
+        var startToken = 0L
+            private set
+        @Volatile var recoveryPending = false
             private set
         private const val CHANNEL = "desktop_link"
         private const val ID = 1
@@ -34,7 +47,15 @@ class ConnectionService : Service() {
     private var destroyed = false
     private val audioManager by lazy { getSystemService(android.media.AudioManager::class.java) }
     private val mic = MicStreamer({ mode -> AndroidPcmSource(mode, audioManager) { Log.i("PocketPeriph", it) } }, ::OpusEncoder,
-        { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }, { Log.i("PocketPeriph", it) }, ::ensureCaptureAllowed)
+        { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }, { Log.i("PocketPeriph", it) }, ::ensureCaptureAllowed,
+        recoveryNotice = { needed -> synchronized(this) {
+            if (destroyed) return@synchronized
+            recoveryPending = needed
+            if (needed) {
+                Log.w("PocketPeriph", "mic silenced: tap to re-enable the microphone")
+                DockedMode.notice(this, true)
+            } else getSystemService(NotificationManager::class.java).cancel(DockedMode.MIC_NOTICE)
+        } })
     private val wifi by lazy { dev.pocketperiph.wifi.WifiRuntime.get(this) }
     private fun platformWifiLock(mode: Int, tag: String): WifiAudioLock.Lock {
         val lock by lazy {
@@ -83,12 +104,24 @@ class ConnectionService : Service() {
 
     @Synchronized private fun ensureCaptureAllowed(): Long {
         check(!destroyed) { "service stopped" }
-        return foreground.requireMic()
+        return try { foreground.requireMic() } catch (failure: IllegalStateException) {
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                recoveryPending = true
+                DockedMode.notice(this, true)
+            }
+            throw failure
+        }
     }
 
     @Synchronized override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (rejectDisabledAutoStart(intent?.action == DockedMode.AUTO && !DockedMode.enabled(this), running,
+                { updateForeground(false) }, { stopSelf(startId) })) return START_NOT_STICKY
+        if (intent?.action == DockedMode.AUTO && running) return START_NOT_STICKY
         foreground.start()
         running = true
+        startToken = android.os.SystemClock.elapsedRealtimeNanos()
+        getSystemService(NotificationManager::class.java).cancel(DockedMode.START_NOTICE)
+        getSystemService(NotificationManager::class.java).cancel(DockedMode.MIC_NOTICE)
         link.start()
         return START_NOT_STICKY
     }
@@ -96,7 +129,9 @@ class ConnectionService : Service() {
     override fun onDestroy() {
         TestHookReceiver.volume(this).restore()
         running = false
-        synchronized(this) { destroyed = true }
+        startToken = 0
+        synchronized(this) { destroyed = true; recoveryPending = false }
+        getSystemService(NotificationManager::class.java).cancel(DockedMode.MIC_NOTICE)
         scope.cancel()
         link.stop()
         wifi.discovery.release()

@@ -69,7 +69,7 @@ Turn an idle Android phone into a microphone and speaker for Windows, macOS and 
 | 019 macOS + Windows device backends (cpal: BlackHole, VB-CABLE, WASAPI loopback) | `task/019-desktop-device-backends` | — | merged; BlackHole/VB-CABLE untested on real virtual devices |
 | 020 capture source per AEC mode, latency breakdown + reduction | `task/020-capture-source-and-latency` | 011 | done |
 | 021 mode-1 AGC must not amplify residual echo; measure-aec --near-end-device | `task/021-aec-mode1-agc` | 020 | done |
-| 022 docked mode: start trampoline, silenced-mic recovery, boot start | `task/022-docked-mode` | 020 | in progress |
+| 022 docked mode: start trampoline, silenced-mic recovery, boot start | `task/022-docked-mode` | 020 | merged; device test pending (needs screen) |
 | 017 desktop Wi-Fi security hardening (S1-S7 in SECURITY-TODO.md) | `task/017-wifi-hardening` | 014 | deferred by owner |
 
 ## Risks

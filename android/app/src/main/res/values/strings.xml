@@ -1,4 +1,16 @@
 <resources>
+    <string name="docked">Docked mode</string>
+    <string name="automatic">Start automatically</string>
+    <string name="overlay">Allow display over other apps</string>
+    <string name="battery">Battery: unrestricted</string>
+    <string name="xiaomi">Xiaomi autostart</string>
+    <string name="xiaomi_popup">Display pop-up windows while running in the background</string>
+    <string name="setting_state">%1$s: %2$s</string>
+    <string name="on">On</string>
+    <string name="off">Off</string>
+    <string name="no_settings">Open the app settings manually.</string>
+    <string name="tap_mic">Tap to re-enable the microphone</string>
+    <string name="tap_start">Tap to start PocketPeriph</string>
     <string name="app_name">PocketPeriph</string>
     <string name="start">Start</string>
     <string name="stop">Stop</string>
