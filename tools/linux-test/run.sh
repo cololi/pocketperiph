@@ -4,7 +4,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 image=pocketperiph-linux-test
 docker build -t "$image" "$here"
-options=(--rm --init -v "$repo:/repo:ro")
+# PipeWire locks its buffers in memory; CI containers have a tiny memlock limit.
+options=(--rm --init --ulimit memlock=-1:-1 --shm-size=256m -v "$repo:/repo:ro")
 if [[ -n ${OUTPUT_DIR:-} ]]; then
     options+=(-v "$(cd "$OUTPUT_DIR" && pwd):/out")
 fi

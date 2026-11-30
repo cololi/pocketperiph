@@ -4,6 +4,12 @@ if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
     install -d -m 700 "$XDG_RUNTIME_DIR"
     exec dbus-run-session -- "$0" "$@"
 fi
+# Containers may refuse mlock(); PipeWire then fails port_use_buffers with EIO.
+for conf in pipewire client client-rt pipewire-pulse; do
+    install -d "$HOME/.config/pipewire/$conf.conf.d"
+    printf 'context.properties = {\n    mem.allow-mlock = false\n    mem.warn-mlock = false\n}\n' \
+        > "$HOME/.config/pipewire/$conf.conf.d/10-container.conf"
+done
 pipewire &
 wireplumber &
 pipewire-pulse &
