@@ -1,0 +1,13 @@
+[versions]
+agp = "9.2.1"
+coroutines = "1.10.2"
+gson = "2.11.0"
+testng = "7.10.2"
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+
+[libraries]
+coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
+gson = { module = "com.google.code.gson:gson", version.ref = "gson" }
+testng = { module = "org.testng:testng", version.ref = "testng" }
