@@ -28,6 +28,7 @@ internal class Connection(private val host: String, private val port: Int, priva
                  private val speakerOutput: () -> SpeakerOutput = ::AndroidSpeakerOutput,
                  private val speakerPriority: () -> Unit = { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) },
                  private val wifi: WifiLinks? = null,
+                 private val wifiActive: (Boolean) -> Unit = {},
                  private val log: (String) -> Unit = {}) {
     private val policy = TransportPolicy({ System.nanoTime() / 1_000_000 }, ::usb) {
         wifi?.candidate()?.let(wifi::open)
@@ -66,6 +67,7 @@ internal class Connection(private val host: String, private val port: Int, priva
     @Synchronized fun stop() {
         if (stopped) return
         stopped = true
+        wifiActive(false)
         activeSocket?.let { socket ->
             if (!socket.isConnected) socket.close()
             else runCatching { socket.shutdownInput() }
@@ -103,6 +105,7 @@ internal class Connection(private val host: String, private val port: Int, priva
                         synchronized(this) {
                             if (stopped) return
                             activeSocket = transport.socket
+                            wifiActive(transport.desktop != null)
                         }
                         try { session(transport) { switchingFrom = transport.desktop } } finally {
                             if (transport.desktop != null && switchingFrom == null) policy.failed()
@@ -113,7 +116,7 @@ internal class Connection(private val host: String, private val port: Int, priva
                     }
                 } catch (error: IOException) {
                     if (!stopped) publish(LinkState.Disconnected(error.message ?: "I/O error"))
-                } finally { synchronized(this) { activeSocket = null } }
+                } finally { synchronized(this) { activeSocket = null; wifiActive(false) } }
                 if (!stopped && switchingFrom == null) Thread.sleep(1000)
             }
         } catch (_: InterruptedException) {

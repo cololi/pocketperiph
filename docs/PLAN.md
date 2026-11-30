@@ -65,7 +65,7 @@ Turn an idle Android phone into a microphone and speaker for Windows, macOS and 
 | Wi-Fi transport spec (PROTOCOL.md) | lead | — | done |
 | 014 secure crate + desktop Wi-Fi/mDNS/pairing + Android JNI build | `task/014-secure-wifi-desktop` | — | done (S1-S7 deferred) |
 | 015 android Wi-Fi: NSD discovery, pairing UI, USB/Wi-Fi switching | `task/015-android-wifi` | 014 | merged; device test pending |
-| 018 Wi-Fi audio: low-latency Wi-Fi lock, adaptive jitter buffer | `task/018-wifi-audio-jitter` | 015 | in progress |
+| 018 Wi-Fi audio: low-latency Wi-Fi lock, adaptive jitter buffer | `task/018-wifi-audio-jitter` | 015 | done |
 | 019 macOS + Windows device backends (cpal: BlackHole, VB-CABLE, WASAPI loopback) | `task/019-desktop-device-backends` | — | merged; BlackHole/VB-CABLE untested on real virtual devices |
 | 017 desktop Wi-Fi security hardening (S1-S7 in SECURITY-TODO.md) | `task/017-wifi-hardening` | 014 | deferred by owner |
 
