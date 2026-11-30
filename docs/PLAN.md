@@ -69,6 +69,8 @@ Turn an idle Android phone into a microphone and speaker for Windows, macOS and 
 
 (newest first)
 
+- 2026-11-30: Owner approved `pm grant dev.pocketperiph android.permission.RECORD_AUDIO` (appop RECORD_AUDIO=foreground). First real-audio test (pre-review builds of 005 + 006, WAV sink on the Mac): screen off, service started from adb shell, mic promoted to FGS type microphone without error; 10 s of room audio at about -34 dBFS, no OS-silenced zeros; 995 packets, 0 lost, 0 late, buffer 40 ms. Recording deleted after analysis. Risk on while-in-use is answered for shell starts on this phone; boot start is still open (M5).
+
 - 2026-11-30: M0 done. Owner approved lifting the battery restriction (`cmd appops set dev.pocketperiph RUN_ANY_IN_BACKGROUND allow`). Device test of 004 with screen off, app force-stopped and the stale permission dialog on top: headless start connects, duplicate start keeps one connection, stop/start reconnects; ping RTT 7-9 ms over USB; phone receives BYE on close; desktop name shows as macOS ComputerName. 004 merged.
 
 - 2026-11-30: Smoke test on main failed on the Xiaomi: MIUI's POST_NOTIFICATIONS dialog (separate process) stays on top of our task after force-stop, so `am start --ez autostart true` is delivered to the dialog and MainActivity never runs. Task 004: shell-only headless start (ConnectionService exported, guarded by android.permission.DUMP) and no permission prompt on autostart launches.
