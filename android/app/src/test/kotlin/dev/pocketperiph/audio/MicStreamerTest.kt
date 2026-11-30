@@ -1,5 +1,6 @@
 package dev.pocketperiph.audio
 
+import dev.pocketperiph.MicForegroundPolicy
 import dev.pocketperiph.proto.*
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.CountDownLatch
@@ -50,10 +51,9 @@ class MicStreamerTest {
         val stuck = StuckSource()
         val next = GatedSource()
         val inputs = ArrayDeque<PcmSource>(listOf(stuck, next))
-        val foreground = LinkedBlockingQueue<Boolean>()
         val events = LinkedBlockingQueue<String>()
         val audio = LinkedBlockingQueue<Frame>()
-        val mic = MicStreamer({ inputs.removeFirst() }, ::FakeEncoder, foreground::add, log = events::add)
+        val mic = MicStreamer({ inputs.removeFirst() }, ::FakeEncoder, log = events::add)
         try {
             mic.enable({}, audio::add)
             assertTrue(stuck.reading.await(2, TimeUnit.SECONDS))
@@ -61,15 +61,12 @@ class MicStreamerTest {
             mic.stop("disabled")
             assertTrue(System.nanoTime() - started < TimeUnit.SECONDS.toNanos(2))
             assertTrue(events.contains("mic error=stop timeout"))
-            assertTrue(foreground.next()); assertFalse(foreground.next())
             mic.enable({}, audio::add)
-            assertTrue(foreground.next())
             stuck.unblock.countDown()
             assertTrue(stuck.closed.await(2, TimeUnit.SECONDS))
             next.timestamps.add(54321)
             assertEquals(audio.next().timestampUs, 54321uL)
             mic.stop("disconnect")
-            assertFalse(foreground.next()); assertTrue(foreground.isEmpty())
         } finally { stuck.unblock.countDown(); mic.stop("disconnect") }
     }
 
@@ -99,7 +96,10 @@ class MicStreamerTest {
         val encoders = LinkedBlockingQueue<FakeEncoder>()
         val events = LinkedBlockingQueue<Any>()
         val promotions = LinkedBlockingQueue<Boolean>()
-        val mic = MicStreamer({ GatedSource().also(sources::add) }, { FakeEncoder().also(encoders::add) }, promotions::add)
+        val foreground = MicForegroundPolicy(true, { true }, promotions::add, {})
+        foreground.start()
+        assertTrue(promotions.next())
+        val mic = MicStreamer({ foreground.requireMic(); GatedSource().also(sources::add) }, { FakeEncoder().also(encoders::add) })
         val config = ControlMessage.StreamConfig(Channel.MicUp, Codec.Opus, 48000u, 1u, 10000u)
         try {
             repeat(2) {
@@ -107,7 +107,6 @@ class MicStreamerTest {
                 assertEquals(events.next(), config)
                 val input = sources.next()
                 val encoder = encoders.next()
-                assertTrue(promotions.next())
                 mic.enable(events::add, events::add)
                 repeat(3) { index ->
                     val timestamp = 1234L + index * FRAME_US
@@ -121,7 +120,7 @@ class MicStreamerTest {
                 mic.stop("disabled")
                 input.timestamps.add(99999)
                 assertTrue(input.closed && encoder.closed && events.isEmpty() && sources.isEmpty())
-                assertFalse(promotions.next())
+                assertTrue(promotions.isEmpty())
             }
         } finally { mic.stop("disconnect") }
     }

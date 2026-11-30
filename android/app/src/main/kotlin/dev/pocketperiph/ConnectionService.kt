@@ -21,13 +21,17 @@ class ConnectionService : Service() {
     companion object {
         private val current = MutableStateFlow<LinkState>(LinkState.Disconnected("stopped"))
         val state = current.asStateFlow()
+        var running = false
+            private set
         private const val CHANNEL = "desktop_link"
         private const val ID = 1
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private var micForeground = false
+    private val foreground = MicForegroundPolicy(Build.VERSION.SDK_INT >= 30,
+        { checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED },
+        ::updateForeground, { Log.i("PocketPeriph", it) })
     private var destroyed = false
-    private val mic = MicStreamer(::AndroidPcmSource, ::OpusEncoder, ::setMicForeground,
+    private val mic = MicStreamer({ ensureCaptureAllowed(); AndroidPcmSource() }, ::OpusEncoder,
         { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }, { Log.i("PocketPeriph", it) })
     private val link = Connection("127.0.0.1", 47800, Build.MODEL, mic) { Log.i("PocketPeriph", it) }
 
@@ -57,22 +61,20 @@ class ConnectionService : Service() {
         startForeground(ID, notice, types)
     }
 
-    @Synchronized private fun setMicForeground(enable: Boolean) {
-        if (destroyed) { check(!enable) { "service stopped" }; return }
-        if (enable && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
-            error("permission")
-        try { updateForeground(enable) }
-        catch (error: RuntimeException) { throw IllegalStateException("fgs-type: ${error.message}", error) }
-        micForeground = enable
+    @Synchronized private fun ensureCaptureAllowed() {
+        check(!destroyed) { "service stopped" }
+        foreground.requireMic()
     }
 
     @Synchronized override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        updateForeground(micForeground)
+        foreground.start()
+        running = true
         link.start()
         return START_NOT_STICKY
     }
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onDestroy() {
+        running = false
         synchronized(this) { destroyed = true }
         scope.cancel()
         link.stop()

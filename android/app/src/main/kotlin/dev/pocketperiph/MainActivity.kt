@@ -47,5 +47,13 @@ class MainActivity : Activity() {
         handleLaunch(intent)
     }
 
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 1 && ConnectionService.running &&
+            grantResults.getOrNull(permissions.indexOf(Manifest.permission.RECORD_AUDIO)) == PackageManager.PERMISSION_GRANTED) {
+            startForegroundService(service())
+        }
+    }
+
     override fun onDestroy() { scope.cancel(); super.onDestroy() }
 }

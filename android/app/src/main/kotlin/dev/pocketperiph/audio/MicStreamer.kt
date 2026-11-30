@@ -20,14 +20,12 @@ interface FrameEncoder : Closeable { fun encode(samples: ShortArray): ByteArray 
 class MicStreamer(
     private val source: () -> PcmSource,
     private val encoder: () -> FrameEncoder,
-    private val foreground: (Boolean) -> Unit = {},
     private val setPriority: () -> Unit = {},
     private val log: (String) -> Unit = {}
 ) {
     private inner class Capture {
         @Volatile var stopReason: String? = null
         var input: PcmSource? = null
-        var promoted = false
         val lifecycle = Any()
         var finished = false
         lateinit var thread: Thread
@@ -63,7 +61,6 @@ class MicStreamer(
     private fun finish(capture: Capture) = synchronized(capture.lifecycle) {
         if (!capture.finished) {
             capture.finished = true
-            if (capture.promoted) runCatching { foreground(false) }.onFailure { log("mic error=${it.message}") }
             log("mic state=OFF reason=${capture.stopReason ?: "error"}")
         }
     }
@@ -72,11 +69,7 @@ class MicStreamer(
         try {
             if (capture.stopReason != null) return
             setPriority()
-            synchronized(capture.lifecycle) {
-                if (capture.stopReason != null) return
-                foreground(true)
-                capture.promoted = true
-            }
+            if (capture.stopReason != null) return
             source().use { input ->
                 synchronized(capture) {
                     if (capture.stopReason != null) return
